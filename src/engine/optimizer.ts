@@ -1,0 +1,660 @@
+import loadHighs, { type Highs } from 'highs';
+import type {
+  BasketItem,
+  DailyOptimizationResult,
+  DemographicProfile,
+  EffectiveNutrientsPer100g,
+  FoodItem,
+  NutrientDeficit,
+  OptimizerSettings,
+  ResolvedPrice,
+} from '../types/nutrition';
+import {
+  computeEffectivePer100g,
+  isFoodAllowedForSettings,
+  VIT_C_IRON_MAX_BONUS_RATIO,
+  VIT_C_IRON_MG_PER_MG_VIT_C,
+} from './bioavailability';
+
+let highsPromise: Promise<Highs> | null = null;
+
+/**
+ * Lazily initialize and memoize the HiGHS WASM solver instance.
+ * Works both in browser (serving public/highs/highs.wasm) and Node/Vitest.
+ */
+export async function getHighsSolver(): Promise<Highs> {
+  if (!highsPromise) {
+    highsPromise = (async () => {
+      if (typeof window !== 'undefined') {
+        const base =
+          (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) ||
+          '/';
+        const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+        return loadHighs({
+          locateFile: (file: string) =>
+            new URL(`${normalizedBase}highs/${file}`, window.location.href).href,
+        });
+      }
+      return loadHighs();
+    })();
+  }
+  return highsPromise;
+}
+
+interface CandidateVar {
+  varName: string;
+  food: FoodItem;
+  price: ResolvedPrice;
+  per100g: EffectiveNutrientsPer100g;
+  /** Grams of edible food per 1.0 unit of the LP variable */
+  gramsPerVarUnit: number;
+  isInteger: boolean;
+  lowerBound: number;
+  upperBound: number;
+}
+
+function fmtCoef(n: number): string {
+  if (Math.abs(n) < 1e-10) return '0';
+  return Number(n.toFixed(8)).toString();
+}
+
+function buildLinearExpr(terms: Array<[number, string]>): string {
+  const parts: string[] = [];
+  for (const [coef, name] of terms) {
+    if (Math.abs(coef) < 1e-9) continue;
+    const absStr = fmtCoef(Math.abs(coef));
+    if (parts.length === 0) {
+      parts.push(coef < 0 ? `- ${absStr} ${name}` : `${absStr} ${name}`);
+    } else {
+      parts.push(coef < 0 ? `- ${absStr} ${name}` : `+ ${absStr} ${name}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' ') : '0';
+}
+
+interface BuiltModel {
+  lpText: string;
+  candidates: CandidateVar[];
+}
+
+function buildLpProblem(
+  candidates: CandidateVar[],
+  profile: DemographicProfile,
+  settings: OptimizerSettings,
+  excludedVarNames: Set<string> = new Set()
+): BuiltModel {
+  const active = candidates.filter((c) => !excludedVarNames.has(c.varName));
+  const t = profile.daily_targets_effective;
+
+  // Goal-programming slack penalties (LKR per unit of shortfall/excess).
+  // Scaled so a 100% shortfall on any critical target costs 120,000 LKR (strictly worse than real food).
+  const penaltyFor = (target: number, weight = 120000): number =>
+    Number((weight / Math.max(target, 0.5)).toFixed(4));
+
+  const slacks: Array<{ name: string; penalty: number }> = [
+    { name: 'sl_kcal_min', penalty: penaltyFor(t.kcal_min, 150000) },
+    { name: 'sl_kcal_max', penalty: penaltyFor(t.kcal_max, 150000) },
+    { name: 'sl_prot_min', penalty: penaltyFor(t.digestible_protein_g, 130000) },
+    { name: 'sl_fat_min', penalty: penaltyFor(t.min_total_fat_g, 110000) },
+    { name: 'sl_splitfat_min', penalty: penaltyFor(t.min_splittable_fat_g, 95000) },
+    { name: 'sl_fiber_min', penalty: penaltyFor(t.fiber_g, 100000) },
+    { name: 'sl_sodium_max', penalty: penaltyFor(t.max_sodium_mg, 110000) },
+    { name: 'sl_iron_min', penalty: penaltyFor(t.absorbed_iron_mg, 140000) },
+    { name: 'sl_zinc_min', penalty: penaltyFor(t.absorbed_zinc_mg, 125000) },
+    { name: 'sl_ca_min', penalty: penaltyFor(t.absorbed_calcium_mg, 125000) },
+    { name: 'sl_vita_min', penalty: penaltyFor(t.vitamin_a_rae_mcg, 120000) },
+    { name: 'sl_retinol_max', penalty: penaltyFor(t.max_retinol_mcg, 200000) },
+    { name: 'sl_vitc_min', penalty: penaltyFor(t.effective_vitamin_c_mg, 120000) },
+    { name: 'sl_b12_min', penalty: penaltyFor(t.vitamin_b12_mcg, 140000) },
+  ];
+
+  if (settings.plateMode === 'realistic') {
+    slacks.push(
+      { name: 'sl_plate_grain', penalty: penaltyFor(150, 40000) },
+      { name: 'sl_plate_pulse', penalty: penaltyFor(30, 40000) },
+      { name: 'sl_plate_veg', penalty: penaltyFor(100, 40000) }
+    );
+  }
+
+  // Objective: minimize total food LKR cost + Goal-Programming slack penalties
+  const objTerms: Array<[number, string]> = [];
+  for (const c of active) {
+    const costPerUnit = (c.gramsPerVarUnit / 100) * c.price.lkr_per_100g_edible;
+    objTerms.push([costPerUnit, c.varName]);
+  }
+  for (const sl of slacks) {
+    objTerms.push([sl.penalty, sl.name]);
+  }
+
+  const constraints: string[] = [];
+
+  const nutrientTerms = (
+    extractor: (p: EffectiveNutrientsPer100g, c: CandidateVar) => number
+  ): Array<[number, string]> =>
+    active.map((c) => [
+      extractor(c.per100g, c) * (c.gramsPerVarUnit / 100),
+      c.varName,
+    ]);
+
+  // 1. Calories min & max
+  constraints.push(
+    ` kcal_min: ${buildLinearExpr([...nutrientTerms((p) => p.kcal), [1, 'sl_kcal_min']])} >= ${t.kcal_min}`
+  );
+  constraints.push(
+    ` kcal_max: ${buildLinearExpr([...nutrientTerms((p) => p.kcal), [-1, 'sl_kcal_max']])} <= ${t.kcal_max}`
+  );
+
+  // 2. Digestible protein (PDCAAS)
+  constraints.push(
+    ` prot_min: ${buildLinearExpr([...nutrientTerms((p) => p.digestible_protein_g), [1, 'sl_prot_min']])} >= ${t.digestible_protein_g}`
+  );
+
+  // 3. Total fat & splittable cooking fat (>= 15g/day for carotenoid meal pairing)
+  constraints.push(
+    ` fat_min: ${buildLinearExpr([...nutrientTerms((p) => p.fat_g), [1, 'sl_fat_min']])} >= ${t.min_total_fat_g}`
+  );
+  constraints.push(
+    ` splitfat_min: ${buildLinearExpr([...nutrientTerms((p) => p.splittable_fat_g), [1, 'sl_splitfat_min']])} >= ${t.min_splittable_fat_g}`
+  );
+
+  // 4. Dietary fiber (>= 25g) and Sodium UL (<= 2300mg)
+  constraints.push(
+    ` fiber_min: ${buildLinearExpr([...nutrientTerms((p) => p.fiber_g), [1, 'sl_fiber_min']])} >= ${t.fiber_g}`
+  );
+  constraints.push(
+    ` sodium_max: ${buildLinearExpr([...nutrientTerms((p) => p.sodium_mg), [-1, 'sl_sodium_max']])} <= ${t.max_sodium_mg}`
+  );
+
+  // 5. Bioavailable Iron + Linearized Vitamin C synergy bonus variable (iron_vitc_bonus)
+  constraints.push(
+    ` iron_min: ${buildLinearExpr([
+      ...nutrientTerms((p) => p.absorbed_iron_base_mg),
+      [1, 'iron_vitc_bonus'],
+      [1, 'sl_iron_min'],
+    ])} >= ${t.absorbed_iron_mg}`
+  );
+  constraints.push(
+    ` vitc_bonus_iron_cap: ${buildLinearExpr([
+      [1, 'iron_vitc_bonus'],
+      ...nutrientTerms(
+        (p) => -VIT_C_IRON_MAX_BONUS_RATIO * p.vit_c_eligible_non_heme_iron_mg
+      ),
+    ])} <= 0`
+  );
+  constraints.push(
+    ` vitc_bonus_c_cap: ${buildLinearExpr([
+      [1, 'iron_vitc_bonus'],
+      ...nutrientTerms(
+        (p) => -VIT_C_IRON_MG_PER_MG_VIT_C * p.enhancer_vit_c_mg
+      ),
+    ])} <= 0`
+  );
+
+  // 6. Bioavailable Zinc
+  constraints.push(
+    ` zinc_min: ${buildLinearExpr([...nutrientTerms((p) => p.absorbed_zinc_mg), [1, 'sl_zinc_min']])} >= ${t.absorbed_zinc_mg}`
+  );
+
+  // 7. Bioavailable Calcium
+  constraints.push(
+    ` ca_min: ${buildLinearExpr([...nutrientTerms((p) => p.absorbed_calcium_mg), [1, 'sl_ca_min']])} >= ${t.absorbed_calcium_mg}`
+  );
+
+  // 8. Vitamin A (12:1 beta-carotene RAE) & Preformed Retinol UL (<= 3000 mcg)
+  constraints.push(
+    ` vita_min: ${buildLinearExpr([...nutrientTerms((p) => p.effective_vit_a_rae_mcg), [1, 'sl_vita_min']])} >= ${t.vitamin_a_rae_mcg}`
+  );
+  constraints.push(
+    ` retinol_max: ${buildLinearExpr([...nutrientTerms((p) => p.retinol_mcg), [-1, 'sl_retinol_max']])} <= ${t.max_retinol_mcg}`
+  );
+
+  // 9. Effective Vitamin C (post-cooking retention)
+  constraints.push(
+    ` vitc_min: ${buildLinearExpr([...nutrientTerms((p) => p.effective_vit_c_mg), [1, 'sl_vitc_min']])} >= ${t.effective_vitamin_c_mg}`
+  );
+
+  // 10. Effective Vitamin B12
+  constraints.push(
+    ` b12_min: ${buildLinearExpr([...nutrientTerms((p) => p.effective_b12_mcg), [1, 'sl_b12_min']])} >= ${t.vitamin_b12_mcg}`
+  );
+
+  // 11. Realistic Sri Lankan Plate culinary guardrails
+  if (settings.plateMode === 'realistic') {
+    const grainTerms: Array<[number, string]> = active
+      .filter((c) => c.food.category === 'grain_staple')
+      .map((c) => [c.gramsPerVarUnit, c.varName]);
+    const pulseTerms: Array<[number, string]> = active
+      .filter((c) => c.food.category === 'pulse_legume')
+      .map((c) => [c.gramsPerVarUnit, c.varName]);
+    const vegGreenTerms: Array<[number, string]> = active
+      .filter(
+        (c) =>
+          c.food.category === 'vegetable' || c.food.category === 'leafy_green'
+      )
+      .map((c) => [c.gramsPerVarUnit, c.varName]);
+
+    constraints.push(
+      ` plate_grain_min: ${buildLinearExpr([...grainTerms, [1, 'sl_plate_grain']])} >= 150`
+    );
+    constraints.push(
+      ` plate_pulse_min: ${buildLinearExpr([...pulseTerms, [1, 'sl_plate_pulse']])} >= 30`
+    );
+    constraints.push(
+      ` plate_veg_min: ${buildLinearExpr([...vegGreenTerms, [1, 'sl_plate_veg']])} >= 100`
+    );
+  }
+
+  // Variable bounds
+  const bounds: string[] = [];
+  for (const c of active) {
+    bounds.push(` ${fmtCoef(c.lowerBound)} <= ${c.varName} <= ${fmtCoef(c.upperBound)}`);
+  }
+  bounds.push(` 0 <= iron_vitc_bonus <= 5`);
+  for (const sl of slacks) {
+    bounds.push(` ${sl.name} >= 0`);
+  }
+
+  const generals = active.filter((c) => c.isInteger).map((c) => c.varName);
+
+  const lines = [
+    'Minimize',
+    ` obj: ${buildLinearExpr(objTerms)}`,
+    'Subject To',
+    ...constraints,
+    'Bounds',
+    ...bounds,
+  ];
+
+  if (generals.length > 0) {
+    lines.push('Generals', ` ${generals.join(' ')}`);
+  }
+  lines.push('End');
+
+  return {
+    lpText: lines.join('\n'),
+    candidates: active,
+  };
+}
+
+function evaluateSolution(
+  highs: Highs,
+  built: BuiltModel,
+  profile: DemographicProfile,
+  settings: OptimizerSettings,
+  solveTimeMs: number
+): DailyOptimizationResult {
+  const sol = highs.solve(built.lpText, {
+    output_flag: false,
+    mip_rel_gap: 0.0005,
+  });
+
+  if (sol.Status !== 'Optimal') {
+    return {
+      status: 'error',
+      errorMessage: `HiGHS returned status: ${sol.Status}`,
+      solveTimeMs,
+      totalCostLkr: 0,
+      items: [],
+      ironVitCBonusMg: 0,
+      totals: {
+        kcal: 0,
+        carbs_g: 0,
+        fat_g: 0,
+        saturated_fat_g: 0,
+        splittable_fat_g: 0,
+        fiber_g: 0,
+        sodium_mg: 0,
+        raw_protein_g: 0,
+        digestible_protein_g: 0,
+        raw_iron_mg: 0,
+        absorbed_iron_base_mg: 0,
+        absorbed_iron_total_mg: 0,
+        raw_zinc_mg: 0,
+        absorbed_zinc_mg: 0,
+        raw_calcium_mg: 0,
+        absorbed_calcium_mg: 0,
+        retinol_mcg: 0,
+        beta_carotene_mcg: 0,
+        raw_vit_a_rae_mcg: 0,
+        effective_vit_a_rae_mcg: 0,
+        raw_vit_c_mg: 0,
+        effective_vit_c_mg: 0,
+        raw_b12_mcg: 0,
+        effective_b12_mcg: 0,
+      },
+      deficits: [],
+      usedB12Supplement: false,
+    };
+  }
+
+  const cols = sol.Columns;
+  const items: BasketItem[] = [];
+
+  const totals = {
+    kcal: 0,
+    carbs_g: 0,
+    fat_g: 0,
+    saturated_fat_g: 0,
+    splittable_fat_g: 0,
+    fiber_g: 0,
+    sodium_mg: 0,
+    raw_protein_g: 0,
+    digestible_protein_g: 0,
+    raw_iron_mg: 0,
+    absorbed_iron_base_mg: 0,
+    absorbed_iron_total_mg: 0,
+    raw_zinc_mg: 0,
+    absorbed_zinc_mg: 0,
+    raw_calcium_mg: 0,
+    absorbed_calcium_mg: 0,
+    retinol_mcg: 0,
+    beta_carotene_mcg: 0,
+    raw_vit_a_rae_mcg: 0,
+    effective_vit_a_rae_mcg: 0,
+    raw_vit_c_mg: 0,
+    effective_vit_c_mg: 0,
+    raw_b12_mcg: 0,
+    effective_b12_mcg: 0,
+  };
+
+  let totalCostLkr = 0;
+  let totalEligibleNonHemeFe = 0;
+  let totalEnhancerVitC = 0;
+  let usedB12Supplement = false;
+
+  for (const c of built.candidates) {
+    const colVal = cols[c.varName]?.Primal ?? 0;
+    const val = c.isInteger ? Math.round(colVal) : colVal;
+    const grams = val * c.gramsPerVarUnit;
+
+    // Ignore floating-point solver noise (< 0.1g, except supplements where 1g = 1 tablet)
+    if (grams < 0.1) continue;
+
+    const factor = grams / 100;
+    const p = c.per100g;
+    const raw = c.food.raw_per_100g;
+    const costLkr = factor * c.price.lkr_per_100g_edible;
+
+    if (c.food.is_supplement) {
+      usedB12Supplement = true;
+    }
+
+    const rawTotals = {
+      kcal: raw.kcal * factor,
+      protein_g: raw.protein_g * factor,
+      carbs_g: raw.carbs_g * factor,
+      fat_g: raw.fat_g * factor,
+      saturated_fat_g: raw.saturated_fat_g * factor,
+      fiber_g: raw.fiber_g * factor,
+      sodium_mg: raw.sodium_mg * factor,
+      iron_mg: raw.iron_mg * factor,
+      zinc_mg: raw.zinc_mg * factor,
+      calcium_mg: raw.calcium_mg * factor,
+      retinol_mcg: raw.retinol_mcg * factor,
+      beta_carotene_mcg: raw.beta_carotene_mcg * factor,
+      vit_a_rae_mcg: p.raw_vit_a_rae_mcg * factor,
+      vit_c_mg: raw.vitamin_c_mg * factor,
+      b12_mcg: raw.vitamin_b12_mcg * factor,
+    };
+
+    const effectiveTotals = {
+      kcal: p.kcal * factor,
+      digestible_protein_g: p.digestible_protein_g * factor,
+      fat_g: p.fat_g * factor,
+      splittable_fat_g: p.splittable_fat_g * factor,
+      fiber_g: p.fiber_g * factor,
+      sodium_mg: p.sodium_mg * factor,
+      absorbed_iron_base_mg: p.absorbed_iron_base_mg * factor,
+      absorbed_zinc_mg: p.absorbed_zinc_mg * factor,
+      absorbed_calcium_mg: p.absorbed_calcium_mg * factor,
+      retinol_mcg: p.retinol_mcg * factor,
+      vit_a_rae_mcg: p.effective_vit_a_rae_mcg * factor,
+      effective_vit_c_mg: p.effective_vit_c_mg * factor,
+      enhancer_vit_c_mg: p.enhancer_vit_c_mg * factor,
+      effective_b12_mcg: p.effective_b12_mcg * factor,
+    };
+
+    totalCostLkr += costLkr;
+    totalEligibleNonHemeFe += p.vit_c_eligible_non_heme_iron_mg * factor;
+    totalEnhancerVitC += p.enhancer_vit_c_mg * factor;
+
+    totals.kcal += rawTotals.kcal;
+    totals.carbs_g += rawTotals.carbs_g;
+    totals.fat_g += rawTotals.fat_g;
+    totals.saturated_fat_g += rawTotals.saturated_fat_g;
+    totals.splittable_fat_g += effectiveTotals.splittable_fat_g;
+    totals.fiber_g += rawTotals.fiber_g;
+    totals.sodium_mg += rawTotals.sodium_mg;
+    totals.raw_protein_g += rawTotals.protein_g;
+    totals.digestible_protein_g += effectiveTotals.digestible_protein_g;
+    totals.raw_iron_mg += rawTotals.iron_mg;
+    totals.absorbed_iron_base_mg += effectiveTotals.absorbed_iron_base_mg;
+    totals.raw_zinc_mg += rawTotals.zinc_mg;
+    totals.absorbed_zinc_mg += effectiveTotals.absorbed_zinc_mg;
+    totals.raw_calcium_mg += rawTotals.calcium_mg;
+    totals.absorbed_calcium_mg += effectiveTotals.absorbed_calcium_mg;
+    totals.retinol_mcg += rawTotals.retinol_mcg;
+    totals.beta_carotene_mcg += rawTotals.beta_carotene_mcg;
+    totals.raw_vit_a_rae_mcg += rawTotals.vit_a_rae_mcg;
+    totals.effective_vit_a_rae_mcg += effectiveTotals.vit_a_rae_mcg;
+    totals.raw_vit_c_mg += rawTotals.vit_c_mg;
+    totals.effective_vit_c_mg += effectiveTotals.effective_vit_c_mg;
+    totals.raw_b12_mcg += rawTotals.b12_mcg;
+    totals.effective_b12_mcg += effectiveTotals.effective_b12_mcg;
+
+    items.push({
+      food: c.food,
+      grams: Number(grams.toFixed(1)),
+      discreteUnits: c.isInteger ? val : undefined,
+      costLkr: Number(costLkr.toFixed(2)),
+      resolvedPrice: c.price,
+      per100g: p,
+      rawTotals,
+      effectiveTotals,
+    });
+  }
+
+  // Compute exact linearized Vitamin C -> Iron synergy bonus achieved
+  const maxAchievableBonus = Math.min(
+    VIT_C_IRON_MAX_BONUS_RATIO * totalEligibleNonHemeFe,
+    VIT_C_IRON_MG_PER_MG_VIT_C * totalEnhancerVitC
+  );
+  const solverBonus = cols['iron_vitc_bonus']?.Primal ?? 0;
+  // Use actual full physiological synergy realized by the selected basket (at least solverBonus)
+  const ironVitCBonusMg = Math.max(0, Math.min(maxAchievableBonus, Math.max(solverBonus, maxAchievableBonus)));
+  totals.absorbed_iron_total_mg = totals.absorbed_iron_base_mg + ironVitCBonusMg;
+
+  // Detect any nutrient shortfalls / UL breaches (Goal Programming reporting)
+  const deficits: NutrientDeficit[] = [];
+  const t = profile.daily_targets_effective;
+  const eps = 0.02;
+
+  const checkMin = (
+    key: string,
+    label: string,
+    actual: number,
+    target: number,
+    unit: string,
+    explanation: string
+  ) => {
+    if (actual + target * 0.005 + eps < target) {
+      deficits.push({
+        nutrientKey: key,
+        label,
+        target,
+        actual: Number(actual.toFixed(2)),
+        unit,
+        direction: 'below_min',
+        explanation,
+      });
+    }
+  };
+
+  const checkMax = (
+    key: string,
+    label: string,
+    actual: number,
+    target: number,
+    unit: string,
+    explanation: string
+  ) => {
+    if (actual > target * 1.005 + eps) {
+      deficits.push({
+        nutrientKey: key,
+        label,
+        target,
+        actual: Number(actual.toFixed(2)),
+        unit,
+        direction: 'above_max',
+        explanation,
+      });
+    }
+  };
+
+  checkMin('kcal', 'Calories', totals.kcal, t.kcal_min, 'kcal', 'Calorie minimum could not be reached within food caps.');
+  checkMax('kcal', 'Calories', totals.kcal, t.kcal_max, 'kcal', 'Calorie ceiling exceeded to satisfy micronutrient floors.');
+  checkMin('digestible_protein_g', 'Digestible Protein', totals.digestible_protein_g, t.digestible_protein_g, 'g', 'PDCAAS-adjusted protein fell short under current diet caps.');
+  checkMin('min_total_fat_g', 'Total Fat', totals.fat_g, t.min_total_fat_g, 'g', 'Total dietary fat fell below target.');
+  checkMin('min_splittable_fat_g', 'Splittable Cooking Fat', totals.splittable_fat_g, t.min_splittable_fat_g, 'g', 'Insufficient movable fat (pol/pol kiri/oil) for carotenoid absorption.');
+  checkMin('fiber_g', 'Dietary Fiber', totals.fiber_g, t.fiber_g, 'g', 'Dietary fiber fell below 25 g minimum.');
+  checkMax('max_sodium_mg', 'Sodium', totals.sodium_mg, t.max_sodium_mg, 'mg', 'Sodium exceeded 2,300 mg upper limit.');
+  checkMin(
+    'absorbed_iron_mg',
+    'Absorbed Iron',
+    totals.absorbed_iron_total_mg,
+    t.absorbed_iron_mg,
+    'mg',
+    settings.teaCoffeeWithMeals
+      ? 'Tea/coffee tannins cut non-heme iron absorption by 45% (0.55×). Try soaking pulses or separating tea from meals.'
+      : 'Bioavailable iron fell below target under current food caps.'
+  );
+  checkMin('absorbed_zinc_mg', 'Absorbed Zinc', totals.absorbed_zinc_mg, t.absorbed_zinc_mg, 'mg', 'Bioavailable zinc fell short; soaking pulses improves phytate-bound zinc.');
+  checkMin('absorbed_calcium_mg', 'Absorbed Calcium', totals.absorbed_calcium_mg, t.absorbed_calcium_mg, 'mg', 'Bioavailable calcium fell short under current diet filter.');
+  checkMin('vitamin_a_rae_mcg', 'Vitamin A (RAE)', totals.effective_vit_a_rae_mcg, t.vitamin_a_rae_mcg, 'mcg', 'Vitamin A RAE (12:1 beta-carotene) fell below target.');
+  checkMax('max_retinol_mcg', 'Preformed Retinol UL', totals.retinol_mcg, t.max_retinol_mcg, 'mcg', 'Preformed retinol exceeded 3,000 mcg safety upper limit.');
+  checkMin('effective_vitamin_c_mg', 'Effective Vitamin C', totals.effective_vit_c_mg, t.effective_vitamin_c_mg, 'mg', 'Post-cooking Vitamin C fell below 45 mg; try raw greens sambola or fresh fruit.');
+  checkMin(
+    'vitamin_b12_mcg',
+    'Vitamin B12',
+    totals.effective_b12_mcg,
+    t.vitamin_b12_mcg,
+    'mcg',
+    'Whole plant foods lack active B12; keep the B12 tablet or enable dairy.'
+  );
+
+  // Sort items nicely by daily cost descending
+  items.sort((a, b) => b.costLkr - a.costLkr);
+
+  return {
+    status: deficits.length === 0 ? 'optimal' : 'optimal_with_deficits',
+    solveTimeMs,
+    totalCostLkr: Number(totalCostLkr.toFixed(2)),
+    items,
+    ironVitCBonusMg: Number(ironVitCBonusMg.toFixed(3)),
+    totals,
+    deficits,
+    usedB12Supplement,
+  };
+}
+
+/**
+ * Run the daily bioavailability-aware budget LP/MILP optimization via HiGHS WASM.
+ */
+export async function optimizeDailyMeals(
+  foods: FoodItem[],
+  prices: Record<string, ResolvedPrice>,
+  profile: DemographicProfile,
+  settings: OptimizerSettings
+): Promise<DailyOptimizationResult> {
+  const start = performance.now();
+  const highs = await getHighsSolver();
+
+  const allowedFoods = foods.filter((f) => isFoodAllowedForSettings(f, settings));
+  const candidates: CandidateVar[] = allowedFoods.map((food, idx) => {
+    const price = prices[food.id];
+    const per100g = computeEffectivePer100g(food, settings);
+
+    if (food.unit_step_g && food.unit_step_g > 0) {
+      const stepG = food.unit_step_g;
+      return {
+        varName: `u_${idx}`,
+        food,
+        price,
+        per100g,
+        gramsPerVarUnit: stepG,
+        isInteger: true,
+        lowerBound: Math.ceil(food.min_daily_g / stepG),
+        upperBound: Math.floor(food.max_daily_g / stepG),
+      };
+    }
+
+    return {
+      varName: `f_${idx}`,
+      food,
+      price,
+      per100g,
+      gramsPerVarUnit: 100,
+      isInteger: false,
+      lowerBound: food.min_daily_g / 100,
+      upperBound: food.max_daily_g / 100,
+    };
+  });
+
+  // Pass 1: Solve full LP/MILP
+  const pass1Built = buildLpProblem(candidates, profile, settings);
+  const pass1Result = evaluateSolution(
+    highs,
+    pass1Built,
+    profile,
+    settings,
+    performance.now() - start
+  );
+
+  // Pass 2 (Realistic Plate dust suppression): remove < 5g continuous non-condiment/non-supplement micro-portions
+  if (settings.plateMode === 'realistic' && pass1Result.status !== 'error') {
+    const dustIds = new Set(
+      pass1Result.items
+        .filter(
+          (item) =>
+            !item.food.unit_step_g &&
+            !item.food.is_supplement &&
+            !item.food.is_splittable_fat &&
+            item.food.category !== 'condiment_acid' &&
+            item.grams < 5
+        )
+        .map((item) => item.food.id)
+    );
+
+    if (dustIds.size > 0) {
+      const excludedVars = new Set(
+        candidates
+          .filter((c) => dustIds.has(c.food.id))
+          .map((c) => c.varName)
+      );
+      const pass2Built = buildLpProblem(
+        candidates,
+        profile,
+        settings,
+        excludedVars
+      );
+      const pass2Result = evaluateSolution(
+        highs,
+        pass2Built,
+        profile,
+        settings,
+        performance.now() - start
+      );
+
+      // Accept cleaner plate if it doesn't worsen deficit count and stays within +5% cost
+      if (
+        pass2Result.status !== 'error' &&
+        pass2Result.deficits.length <= pass1Result.deficits.length &&
+        pass2Result.totalCostLkr <= pass1Result.totalCostLkr * 1.05
+      ) {
+        return pass2Result;
+      }
+    }
+  }
+
+  return pass1Result;
+}

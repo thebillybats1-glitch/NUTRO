@@ -1,0 +1,10 @@
+agent/
+.github/
+start-local.bat
+deploy-vercel.bat
+SPEC.md
+README.md
+node_modules/
+dist/
+*.log
+__pycache__/

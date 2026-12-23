@@ -1,0 +1,12 @@
+node_modules
+dist
+.vercel
+public/highs/highs.wasm
+*.tsbuildinfo
+.DS_Store
+*.log
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/

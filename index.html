@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-indicator="copper">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NUTRO LK — Bioavailability-Aware Sri Lankan Meal Optimizer</title>
+    <meta
+      name="description"
+      content="Offline-first Sri Lankan budget meal optimizer powered by HiGHS WASM. Minimizes daily LKR food cost while accounting for PDCAAS protein, phytates, oxalates, tea tannins, cooking retention, and Vitamin C iron synergy."
+    />
+    <meta name="theme-color" content="#000000" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="NUTRO LK — Bioavailability-Aware Sri Lankan Meal Optimizer" />
+    <meta
+      property="og:description"
+      content="Client-side HiGHS WASM LP optimizer for Sri Lankan daily meals in LKR with PDCAAS protein, 12:1 β-carotene RAE, tea tannin penalties, and Local Pola price overrides."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var ind = localStorage.getItem('nutro_indicator');
+          if (ind === 'copper' || ind === 'sodium' || ind === 'phenol') {
+            document.documentElement.dataset.indicator = ind;
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="bg-black text-[#F1F3F8] antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

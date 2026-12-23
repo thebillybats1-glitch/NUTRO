@@ -1,0 +1,290 @@
+import { describe, expect, it } from 'vitest';
+import foodsJson from '../../../data/foods_lk.json';
+import profilesJson from '../../../data/profiles_lk.json';
+import pricesJson from '../../../data/prices_latest.json';
+import type {
+  FoodsDataset,
+  OptimizerSettings,
+  PricesDataset,
+  ProfilesDataset,
+} from '../../types/nutrition';
+import { computeEffectivePer100g } from '../bioavailability';
+import { optimizeDailyMeals } from '../optimizer';
+import { splitDailyBasketIntoMeals } from '../meal_splitter';
+import {
+  purchasePriceToPer100gEdible,
+  resolveAllPrices,
+} from '../price_resolver';
+
+const foodsData = foodsJson as unknown as FoodsDataset;
+const profilesData = profilesJson as unknown as ProfilesDataset;
+const pricesData = pricesJson as unknown as PricesDataset;
+
+const baseSettings: OptimizerSettings = {
+  profileId: 'lk_male_avg',
+  dietMode: 'non_veg',
+  includeDairyInStrictVeg: false,
+  soakedPulses: false,
+  teaCoffeeWithMeals: false,
+  greensPrep: 'raw_sambola',
+  plateMode: 'realistic',
+  retailer: 'best_mix',
+};
+
+describe('Bioavailability & Price Resolution Engine', () => {
+  it('computes 12:1 beta-carotene -> RAE and raw vs cooked greens Vitamin C retention accurately', () => {
+    const gotukola = foodsData.foods.find((f) => f.id === 'gotukola_fresh')!;
+    const rawEff = computeEffectivePer100g(gotukola, {
+      ...baseSettings,
+      greensPrep: 'raw_sambola',
+    });
+    const cookedEff = computeEffectivePer100g(gotukola, {
+      ...baseSettings,
+      greensPrep: 'cooked_mallung',
+    });
+
+    // 5304 mcg beta-carotene / 12 = 442 mcg RAE
+    expect(rawEff.effective_vit_a_rae_mcg).toBeCloseTo(442, 1);
+    expect(rawEff.effective_vit_c_mg).toBeCloseTo(48.5, 1);
+    expect(cookedEff.effective_vit_c_mg).toBeCloseTo(24.25, 1);
+  });
+
+  it('applies 0.55x tea tannin penalty ONLY to non-heme iron, leaving heme iron unaffected', () => {
+    const liver = foodsData.foods.find((f) => f.id === 'chicken_liver')!;
+    const dhal = foodsData.foods.find((f) => f.id === 'dhal_red_lentil')!;
+
+    const liverNoTea = computeEffectivePer100g(liver, {
+      ...baseSettings,
+      teaCoffeeWithMeals: false,
+    });
+    const liverTea = computeEffectivePer100g(liver, {
+      ...baseSettings,
+      teaCoffeeWithMeals: true,
+    });
+
+    expect(liverTea.absorbed_heme_iron_mg).toBeCloseTo(
+      liverNoTea.absorbed_heme_iron_mg,
+      5
+    );
+    expect(liverTea.absorbed_non_heme_iron_mg).toBeCloseTo(
+      liverNoTea.absorbed_non_heme_iron_mg * 0.55,
+      5
+    );
+
+    const dhalNoTea = computeEffectivePer100g(dhal, {
+      ...baseSettings,
+      teaCoffeeWithMeals: false,
+    });
+    const dhalTea = computeEffectivePer100g(dhal, {
+      ...baseSettings,
+      teaCoffeeWithMeals: true,
+    });
+    expect(dhalTea.absorbed_iron_base_mg).toBeCloseTo(
+      dhalNoTea.absorbed_iron_base_mg * 0.55,
+      5
+    );
+  });
+
+  it('applies soaking multipliers to both iron and zinc on soakable pulses', () => {
+    const dhal = foodsData.foods.find((f) => f.id === 'dhal_red_lentil')!;
+    const unsoaked = computeEffectivePer100g(dhal, {
+      ...baseSettings,
+      soakedPulses: false,
+    });
+    const soaked = computeEffectivePer100g(dhal, {
+      ...baseSettings,
+      soakedPulses: true,
+    });
+
+    expect(soaked.absorbed_iron_base_mg).toBeCloseTo(
+      unsoaked.absorbed_iron_base_mg * dhal.bioavailability.soak_iron_multiplier,
+      5
+    );
+    expect(soaked.absorbed_zinc_mg).toBeCloseTo(
+      unsoaked.absorbed_zinc_mg * dhal.bioavailability.soak_zinc_multiplier,
+      5
+    );
+  });
+
+  it('derives fresh pol kiri price automatically when fresh coconut (pol) is overridden in local Pola', () => {
+    const pol = foodsData.foods.find((f) => f.id === 'pol_grated_fresh')!;
+    const overrides = {
+      pol_grated_fresh: {
+        food_id: 'pol_grated_fresh',
+        purchase_unit_price_lkr: 100,
+        lkr_per_100g_edible: purchasePriceToPer100gEdible(100, pol),
+        updated_at: new Date().toISOString(),
+      },
+    };
+    const resolved = resolveAllPrices(
+      foodsData.foods,
+      pricesData,
+      'best_mix',
+      overrides
+    );
+
+    // 100 LKR nut / 3.5 (350g kernel) = 28.57 LKR/100g grated pol
+    expect(resolved.pol_grated_fresh.lkr_per_100g_edible).toBeCloseTo(28.57, 1);
+    // 100 LKR nut / 4.0 (400ml extract) = 25.00 LKR/100ml pol kiri
+    expect(resolved.pol_kiri_fresh.lkr_per_100g_edible).toBeCloseTo(25.0, 1);
+    expect(resolved.pol_kiri_fresh.is_overridden).toBe(true);
+  });
+});
+
+describe('HiGHS WASM LP/MILP Optimizer & Meal Splitter', () => {
+  it('solves Male Non-Veg Realistic Plate cleanly with all constraints met and liver <= 25g', async () => {
+    const prices = resolveAllPrices(foodsData.foods, pricesData, 'best_mix', {});
+    const profile = profilesData.profiles.lk_male_avg;
+    const res = await optimizeDailyMeals(
+      foodsData.foods,
+      prices,
+      profile,
+      baseSettings
+    );
+
+    expect(res.status).toBe('optimal');
+    expect(res.deficits).toHaveLength(0);
+    expect(res.totalCostLkr).toBeGreaterThan(150);
+    expect(res.totalCostLkr).toBeLessThan(1200);
+    expect(res.totals.kcal).toBeGreaterThanOrEqual(2099);
+    expect(res.totals.kcal).toBeLessThanOrEqual(2301);
+    expect(res.totals.splittable_fat_g).toBeGreaterThanOrEqual(14.9);
+    expect(res.totals.fiber_g).toBeGreaterThanOrEqual(24.9);
+    expect(res.totals.sodium_mg).toBeLessThanOrEqual(2301);
+    expect(res.totals.retinol_mcg).toBeLessThanOrEqual(3001);
+
+    const liver = res.items.find((i) => i.food.id === 'chicken_liver');
+    if (liver) {
+      expect(liver.grams).toBeLessThanOrEqual(25.01);
+    }
+
+    // Discrete rounding check on eggs & limes
+    const egg = res.items.find((i) => i.food.id === 'egg_chicken');
+    if (egg) {
+      expect(egg.grams % 50).toBeCloseTo(0, 5);
+    }
+    const lime = res.items.find((i) => i.food.id === 'lime_dehi');
+    if (lime) {
+      expect(lime.grams % 9).toBeCloseTo(0, 5);
+    }
+  });
+
+  it('solves Female Non-Veg & Egg-Veg cleanly and keeps Strict Cheapest <= Realistic Plate cost', async () => {
+    const prices = resolveAllPrices(foodsData.foods, pricesData, 'best_mix', {});
+    const female = profilesData.profiles.lk_female_avg;
+
+    const realistic = await optimizeDailyMeals(foodsData.foods, prices, female, {
+      ...baseSettings,
+      profileId: 'lk_female_avg',
+      dietMode: 'non_veg',
+      plateMode: 'realistic',
+    });
+    const strictCheap = await optimizeDailyMeals(foodsData.foods, prices, female, {
+      ...baseSettings,
+      profileId: 'lk_female_avg',
+      dietMode: 'non_veg',
+      plateMode: 'strict_cheapest',
+    });
+
+    expect(realistic.status).toBe('optimal');
+    expect(strictCheap.status).toBe('optimal');
+    expect(strictCheap.totalCostLkr).toBeLessThanOrEqual(
+      realistic.totalCostLkr + 0.5
+    );
+    expect(realistic.totals.absorbed_iron_total_mg).toBeGreaterThanOrEqual(2.89);
+
+    const eggVeg = await optimizeDailyMeals(foodsData.foods, prices, female, {
+      ...baseSettings,
+      profileId: 'lk_female_avg',
+      dietMode: 'egg_veg',
+      plateMode: 'realistic',
+    });
+    expect(eggVeg.status).toBe('optimal');
+    expect(
+      eggVeg.items.every((i) => i.food.diet_allowed.includes('egg_veg'))
+    ).toBe(true);
+  });
+
+  it('uses explicit Vitamin B12 tablet in Plant-Only Strict Veg mode and never crashes under Tea/Coffee stress case', async () => {
+    const prices = resolveAllPrices(foodsData.foods, pricesData, 'best_mix', {});
+    const female = profilesData.profiles.lk_female_avg;
+
+    const strictVeg = await optimizeDailyMeals(foodsData.foods, prices, female, {
+      ...baseSettings,
+      profileId: 'lk_female_avg',
+      dietMode: 'strict_veg',
+      includeDairyInStrictVeg: false,
+      teaCoffeeWithMeals: false,
+    });
+
+    expect(strictVeg.status).toBe('optimal');
+    expect(strictVeg.usedB12Supplement).toBe(true);
+    expect(strictVeg.items.some((i) => i.food.is_dairy)).toBe(false);
+    expect(strictVeg.totals.effective_b12_mcg).toBeGreaterThanOrEqual(2.4);
+
+    // Extreme stress test: Female + Strict Veg + Tea ON (0.55x) + Unsoaked -> Goal Programming returns graceful result
+    const teaStress = await optimizeDailyMeals(foodsData.foods, prices, female, {
+      ...baseSettings,
+      profileId: 'lk_female_avg',
+      dietMode: 'strict_veg',
+      includeDairyInStrictVeg: false,
+      teaCoffeeWithMeals: true,
+      soakedPulses: false,
+    });
+    expect(teaStress.status).not.toBe('error');
+    expect(teaStress.items.length).toBeGreaterThan(0);
+  });
+
+  it('enforces meal splitter rules: Dairy separated from Lunch/Dinner & Carotenoid meals >= 5g fat', async () => {
+    const prices = resolveAllPrices(foodsData.foods, pricesData, 'best_mix', {});
+    const male = profilesData.profiles.lk_male_avg;
+    const eggVeg = await optimizeDailyMeals(foodsData.foods, prices, male, {
+      ...baseSettings,
+      profileId: 'lk_male_avg',
+      dietMode: 'egg_veg',
+    });
+
+    const split = splitDailyBasketIntoMeals(eggVeg);
+    expect(split.meals).toHaveLength(4);
+    expect(split.rulesSummary.dairySeparated).toBe(true);
+    expect(split.rulesSummary.allCarotenoidMealsHaveFat).toBe(true);
+
+    for (const meal of split.meals) {
+      if (meal.id === 'lunch' || meal.id === 'dinner') {
+        expect(meal.portions.some((p) => p.food.is_dairy)).toBe(false);
+      }
+      if (meal.hasCarotenoids) {
+        expect(meal.totals.fat_g).toBeGreaterThanOrEqual(5.0);
+      }
+    }
+  });
+
+  it('produces realistic Sri Lankan budgets across all profile × diet × prep combinations', async () => {
+    const prices = resolveAllPrices(foodsData.foods, pricesData, 'best_mix', {});
+    const scenarios: Array<{ label: string; patch: Partial<OptimizerSettings> }> = [
+      { label: 'Male Non-Veg Realistic', patch: { profileId: 'lk_male_avg', dietMode: 'non_veg' } },
+      { label: 'Male Egg-Veg Realistic', patch: { profileId: 'lk_male_avg', dietMode: 'egg_veg' } },
+      { label: 'Male Strict Veg (Plant+B12)', patch: { profileId: 'lk_male_avg', dietMode: 'strict_veg', includeDairyInStrictVeg: false } },
+      { label: 'Male Strict Veg (With Dairy)', patch: { profileId: 'lk_male_avg', dietMode: 'strict_veg', includeDairyInStrictVeg: true } },
+      { label: 'Female Non-Veg Realistic', patch: { profileId: 'lk_female_avg', dietMode: 'non_veg' } },
+      { label: 'Female Egg-Veg Realistic', patch: { profileId: 'lk_female_avg', dietMode: 'egg_veg' } },
+      { label: 'Female Strict Veg (Plant+B12)', patch: { profileId: 'lk_female_avg', dietMode: 'strict_veg', includeDairyInStrictVeg: false } },
+      { label: 'Female Strict Veg + Soaked + Tea ON', patch: { profileId: 'lk_female_avg', dietMode: 'strict_veg', includeDairyInStrictVeg: false, soakedPulses: true, teaCoffeeWithMeals: true } },
+      { label: 'Male Non-Veg Cooked Mallung', patch: { profileId: 'lk_male_avg', dietMode: 'non_veg', greensPrep: 'cooked_mallung' } },
+      { label: 'Male Non-Veg Strict Cheapest', patch: { profileId: 'lk_male_avg', dietMode: 'non_veg', plateMode: 'strict_cheapest' } },
+    ];
+
+    for (const s of scenarios) {
+      const cfg: OptimizerSettings = { ...baseSettings, ...s.patch };
+      const profile = profilesData.profiles[cfg.profileId];
+      const res = await optimizeDailyMeals(foodsData.foods, prices, profile, cfg);
+      expect(res.status).not.toBe('error');
+      expect(res.totalCostLkr).toBeGreaterThan(150);
+      expect(res.totals.retinol_mcg).toBeLessThanOrEqual(3001);
+
+      const split = splitDailyBasketIntoMeals(res);
+      expect(split.rulesSummary.dairySeparated).toBe(true);
+      expect(split.rulesSummary.allCarotenoidMealsHaveFat).toBe(true);
+    }
+  });
+});
