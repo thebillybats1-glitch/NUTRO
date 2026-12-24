@@ -12,6 +12,7 @@ import { computeEffectivePer100g } from '../bioavailability';
 import { optimizeDailyMeals } from '../optimizer';
 import { splitDailyBasketIntoMeals } from '../meal_splitter';
 import {
+  getCorruptedRetailers,
   purchasePriceToPer100gEdible,
   resolveAllPrices,
 } from '../price_resolver';
@@ -128,6 +129,51 @@ describe('Bioavailability & Price Resolution Engine', () => {
     // 100 LKR nut / 4.0 (400ml extract) = 25.00 LKR/100ml pol kiri
     expect(resolved.pol_kiri_fresh.lkr_per_100g_edible).toBeCloseTo(25.0, 1);
     expect(resolved.pol_kiri_fresh.is_overridden).toBe(true);
+  });
+
+  it('keeps data/prices_latest.json free of flat Rs. 202 Keells corruption and rejects poisoned feeds at runtime', () => {
+    expect(getCorruptedRetailers(pricesData).size).toBe(0);
+
+    // No two unrelated pack sizes in KLS share a hardcoded Rs. 202 fallback price
+    const kls202Packs = new Set<string>();
+    for (const entry of Object.values(pricesData.items)) {
+      const k = entry.quotes.keells;
+      if (k && k.raw_price_lkr === 202) {
+        kls202Packs.add(entry.seed.pack_label);
+      }
+    }
+    expect(kls202Packs.size).toBeLessThan(2);
+
+    // Synthetic poisoned Keells feed (Rs. 202 across unrelated pack sizes) must fall back cleanly
+    const poisoned: PricesDataset = structuredClone(pricesData);
+    for (const fid of [
+      'oats_rolled',
+      'sprats_dry_haalmasso',
+      'curd_buffalo',
+      'coconut_oil',
+      'mung_beans',
+      'kadala_chickpea',
+    ]) {
+      const entry = poisoned.items[fid];
+      entry.quotes.keells = {
+        raw_price_lkr: 202,
+        pack_label: '25',
+        lkr_per_100g_edible: 20.2,
+        status: 'live',
+        last_verified_at: '2026-12-24T08:07:50+00:00',
+      };
+    }
+
+    expect(getCorruptedRetailers(poisoned).has('keells')).toBe(true);
+    const resolvedBest = resolveAllPrices(foodsData.foods, poisoned, 'best_mix', {});
+    expect(resolvedBest.oats_rolled.source).not.toBe('keells');
+    expect(resolvedBest.oats_rolled.purchase_unit_price_lkr).not.toBe(202);
+    expect(resolvedBest.mung_beans.purchase_unit_price_lkr).toBeGreaterThan(500);
+
+    // Even when user selects Keells explicitly, poisoned quotes fall back to verified prices
+    const resolvedKls = resolveAllPrices(foodsData.foods, poisoned, 'keells', {});
+    expect(resolvedKls.coconut_oil.purchase_unit_price_lkr).not.toBe(202);
+    expect(resolvedKls.sprats_dry_haalmasso.purchase_unit_price_lkr).not.toBe(202);
   });
 });
 
@@ -285,6 +331,25 @@ describe('HiGHS WASM LP/MILP Optimizer & Meal Splitter', () => {
       const split = splitDailyBasketIntoMeals(res);
       expect(split.rulesSummary.dairySeparated).toBe(true);
       expect(split.rulesSummary.allCarotenoidMealsHaveFat).toBe(true);
+
+      // In Realistic SL Plate mode, enforce practical cookable portion floors & <= 2 pulses per meal slot
+      if (cfg.plateMode === 'realistic') {
+        for (const meal of split.meals) {
+          const distinctPulses = meal.portions.filter(
+            (p) => p.food.category === 'pulse_legume'
+          ).length;
+          expect(distinctPulses).toBeLessThanOrEqual(2);
+
+          for (const portion of meal.portions) {
+            if (
+              portion.food.category === 'grain_staple' ||
+              portion.food.category === 'pulse_legume'
+            ) {
+              expect(portion.grams).toBeGreaterThanOrEqual(19.5);
+            }
+          }
+        }
+      }
     }
   });
 });

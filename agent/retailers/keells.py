@@ -59,8 +59,18 @@ class KeellsScraper(BaseRetailerScraper):
                 if price is None:
                     continue
 
-                lines = [ln.strip() for ln in card_text.splitlines() if ln.strip()]
-                title = lines[0] if lines else search_query
+                lines = [
+                    ln.strip()
+                    for ln in card_text.splitlines()
+                    if ln.strip()
+                    and not ln.strip().isdigit()
+                    and ln.strip().lower() not in {"add", "add to cart", "buy", "out of stock", "off"}
+                    and not ln.strip().lower().startswith(("rs.", "rs ", "lkr"))
+                ]
+                if not lines:
+                    await polite_pause(1.2)
+                    continue
+                title = lines[0]
                 quotes.append(
                     ScrapedQuote(
                         food_id=food_id,

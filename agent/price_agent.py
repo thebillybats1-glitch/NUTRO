@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import json
 import logging
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -44,6 +46,73 @@ SCRAPER_REGISTRY: dict[str, type[BaseRetailerScraper]] = {
     "arpico": ArpicoScraper,
 }
 
+INVALID_PACK_LABELS = frozenset(
+    {"add", "buy", "cart", "add to cart", "out of stock", "view", "new", "sale", "offer"}
+)
+MIN_SEED_PRICE_RATIO = 0.40
+MAX_SEED_PRICE_RATIO = 3.00
+
+
+def is_valid_pack_label(pack_label: str | None) -> bool:
+    """Reject corrupted DOM fragments like bare numbers ('25') or CTA button text ('Add')."""
+    text = (pack_label or "").strip()
+    if len(text) < 2:
+        return False
+    lower = text.lower()
+    if lower in INVALID_PACK_LABELS:
+        return False
+    if re.fullmatch(r"[\d.,%\s-]+", text):
+        return False
+    # Must contain at least two alphabetic characters to be a product title or unit label
+    if len(re.findall(r"[a-zA-Z]", text)) < 2:
+        return False
+    return True
+
+
+def detect_flat_price_corruption(
+    quotes: list[ScrapedQuote],
+    seed_items: dict[str, Any],
+) -> tuple[bool, str | None]:
+    """Detect systemic scraper feed corruption where unrelated packs collapse to one flat price."""
+    if len(quotes) < 5:
+        return False, None
+
+    price_counts = Counter(round(q.raw_price_lkr, 2) for q in quotes)
+    mode_price, mode_count = price_counts.most_common(1)[0]
+    distinct_packs_at_mode = {
+        seed_items.get(q.food_id, {}).get("pack_label", q.food_id)
+        for q in quotes
+        if round(q.raw_price_lkr, 2) == mode_price
+    }
+    ratio = mode_count / len(quotes)
+    if (ratio >= 0.40 and len(distinct_packs_at_mode) >= 3) or len(distinct_packs_at_mode) >= 5:
+        return (
+            True,
+            f"Rejected corrupted flat-price feed: {mode_count}/{len(quotes)} items returned Rs. {mode_price:.2f} across {len(distinct_packs_at_mode)} unrelated pack sizes.",
+        )
+    return False, None
+
+
+def sanitize_retailer_quotes(
+    retailer: str,
+    quotes: list[ScrapedQuote],
+    seed_items: dict[str, Any],
+) -> tuple[list[ScrapedQuote], str | None]:
+    """Filter malformed quotes and drop an entire retailer feed if flat-price corruption is detected."""
+    is_corrupt, reason = detect_flat_price_corruption(quotes, seed_items)
+    if is_corrupt:
+        logger.warning("%s %s", retailer, reason)
+        return [], reason
+
+    cleaned = [q for q in quotes if is_valid_pack_label(q.pack_label)]
+    if len(cleaned) != len(quotes):
+        logger.warning(
+            "%s dropped %d quote(s) with malformed pack labels.",
+            retailer,
+            len(quotes) - len(cleaned),
+        )
+    return cleaned, None
+
 
 def merge_quotes_into_dataset(
     foods_doc: dict[str, Any],
@@ -59,11 +128,44 @@ def merge_quotes_into_dataset(
     existing_items: dict[str, Any] = (existing_latest or {}).get("items", {})
     foods_by_id = {f["id"]: f for f in foods_doc["foods"]}
 
-    # Index live quotes: (retailer, food_id) -> ScrapedQuote
+    # Index sanitized live quotes: (retailer, food_id) -> ScrapedQuote
     live_map: dict[tuple[str, str], ScrapedQuote] = {}
+    sanitized_statuses: dict[str, dict[str, Any]] = {
+        r: dict(st) for r, st in retailer_statuses.items()
+    }
     for retailer, quotes in live_quotes_by_retailer.items():
-        for q in quotes:
+        clean_quotes, rejection_reason = sanitize_retailer_quotes(retailer, quotes, seed_items)
+        if rejection_reason:
+            sanitized_statuses[retailer] = {
+                **sanitized_statuses.get(retailer, {}),
+                "status": "blocked_fallback",
+                "last_attempt_at": now_iso,
+                "live_items": 0,
+                "note": rejection_reason,
+            }
+        for q in clean_quotes:
             live_map[(retailer, q.food_id)] = q
+
+    # Also validate cached quotes per retailer so historical corruption cannot persist
+    corrupted_cached_retailers: set[str] = set()
+    for retailer in ("cargills", "keells", "arpico"):
+        cached_non_seed: list[ScrapedQuote] = []
+        for fid, entry in existing_items.items():
+            q = (entry.get("quotes") or {}).get(retailer)
+            if q and q.get("status") in ("live", "cached"):
+                cached_non_seed.append(
+                    ScrapedQuote(
+                        food_id=fid,
+                        retailer=retailer,
+                        raw_price_lkr=float(q.get("raw_price_lkr", 0)),
+                        pack_label=str(q.get("pack_label", "")),
+                        product_title=str(q.get("pack_label", "")),
+                        product_url=str(q.get("product_url", "")),
+                    )
+                )
+        is_cached_corrupt, _ = detect_flat_price_corruption(cached_non_seed, seed_items)
+        if is_cached_corrupt:
+            corrupted_cached_retailers.add(retailer)
 
     out_items: dict[str, Any] = {}
 
@@ -90,8 +192,13 @@ def merge_quotes_into_dataset(
                     per_100g = compute_lkr_per_100g_edible(
                         live_q.raw_price_lkr, live_q.pack_label, food, unit_weights_g
                     )
-                    # Sanity bounds against extreme scraper mis-parses (>5x or <0.2x seed)
-                    if 0.2 * seed_per_100g <= per_100g <= 5.0 * seed_per_100g:
+                    # Sanity bounds against extreme scraper mis-parses
+                    if (
+                        is_valid_pack_label(live_q.pack_label)
+                        and MIN_SEED_PRICE_RATIO * seed_per_100g
+                        <= per_100g
+                        <= MAX_SEED_PRICE_RATIO * seed_per_100g
+                    ):
                         quotes_out[retailer] = {
                             "raw_price_lkr": round(live_q.raw_price_lkr, 2),
                             "pack_label": live_q.pack_label,
@@ -103,12 +210,26 @@ def merge_quotes_into_dataset(
                 except ValueError:
                     logger.warning("Skipping out-of-range parse for %s @ %s", fid, retailer)
 
-            # Graceful fallback 1: retain last-known-good cached quote if previously verified
-            if retailer not in quotes_out and retailer in prev_quotes:
+            # Graceful fallback 1: retain last-known-good cached quote if previously verified & sane
+            if (
+                retailer not in quotes_out
+                and retailer not in corrupted_cached_retailers
+                and retailer in prev_quotes
+            ):
                 cached = dict(prev_quotes[retailer])
-                if cached.get("status") == "live":
-                    cached["status"] = "cached"
-                quotes_out[retailer] = cached
+                cached_per_100g = float(cached.get("lkr_per_100g_edible", 0))
+                if (
+                    cached.get("status") == "seed_fallback"
+                    or (
+                        is_valid_pack_label(cached.get("pack_label"))
+                        and MIN_SEED_PRICE_RATIO * seed_per_100g
+                        <= cached_per_100g
+                        <= MAX_SEED_PRICE_RATIO * seed_per_100g
+                    )
+                ):
+                    if cached.get("status") == "live":
+                        cached["status"] = "cached"
+                    quotes_out[retailer] = cached
 
             # Graceful fallback 2: curated CBSL/HARTI seed baseline
             if retailer not in quotes_out:
@@ -178,7 +299,7 @@ def merge_quotes_into_dataset(
         "generated_at": now_iso,
         "location": seed_doc.get("location", "Colombo, Sri Lanka"),
         "currency": "LKR",
-        "retailer_run_status": retailer_statuses,
+        "retailer_run_status": sanitized_statuses,
         "items": out_items,
     }
 
@@ -326,6 +447,7 @@ def main() -> int:
         latest_path.write_text(
             json.dumps(merged, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
         logger.info("Wrote %s (%d items).", latest_path, len(merged["items"]))
     else:

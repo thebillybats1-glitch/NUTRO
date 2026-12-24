@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-indicator="copper">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,7 +8,7 @@
       name="description"
       content="Experimental Sri Lankan bioavailability-aware budget meal optimizer powered by HiGHS WASM. Minimizes daily LKR food cost while accounting for PDCAAS protein, phytates, oxalates, tea tannins, cooking retention, and Vitamin C iron synergy."
     />
-    <meta name="theme-color" content="#000000" />
+    <meta name="theme-color" content="#F7F6F2" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="NUTRO LK — Bioavailability-Aware Sri Lankan Meal Optimizer" />
     <meta
@@ -25,15 +25,20 @@
     <script>
       (function () {
         try {
-          var ind = localStorage.getItem('nutro_indicator');
-          if (ind === 'copper' || ind === 'sodium' || ind === 'phenol') {
-            document.documentElement.dataset.indicator = ind;
+          var saved = localStorage.getItem('nutro_theme');
+          var theme = saved === 'dark' || saved === 'light' ? saved : 'light';
+          document.documentElement.dataset.theme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute('content', theme === 'dark' ? '#0F1110' : '#F7F6F2');
           }
-        } catch (e) {}
+        } catch (e) {
+          document.documentElement.dataset.theme = 'light';
+        }
       })();
     </script>
   </head>
-  <body class="bg-black text-[#F1F3F8] antialiased">
+  <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

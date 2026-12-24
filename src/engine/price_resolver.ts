@@ -1,13 +1,114 @@
 import type {
   FoodItem,
+  FoodPriceEntry,
   PricesDataset,
   ResolvedPrice,
   RetailerId,
+  RetailerPriceQuote,
   RetailerSelection,
   UserPriceOverride,
 } from '../types/nutrition';
 
 const RETAILERS: RetailerId[] = ['cargills', 'keells', 'arpico'];
+const INVALID_PACK_LABELS = new Set([
+  'add',
+  'buy',
+  'cart',
+  'add to cart',
+  'out of stock',
+  'view',
+  'new',
+  'sale',
+  'offer',
+]);
+const MIN_SEED_PRICE_RATIO = 0.4;
+const MAX_SEED_PRICE_RATIO = 3.5;
+
+const corruptedRetailersCache = new WeakMap<PricesDataset, Set<RetailerId>>();
+
+function isPackLabelValid(packLabel: string | undefined): boolean {
+  const trimmed = (packLabel ?? '').trim();
+  if (trimmed.length < 2) return false;
+  if (INVALID_PACK_LABELS.has(trimmed.toLowerCase())) return false;
+  if (/^[\d.,%\s-]+$/.test(trimmed)) return false;
+  const alphaCount = (trimmed.match(/[a-zA-Z]/g) ?? []).length;
+  return alphaCount >= 2;
+}
+
+/**
+ * Runtime flat-price corruption detector: flags any retailer whose live/cached feed
+ * collapses unrelated pack sizes onto a single repeated raw price (e.g. Keells Rs. 202 bug).
+ */
+export function getCorruptedRetailers(prices: PricesDataset): Set<RetailerId> {
+  const cached = corruptedRetailersCache.get(prices);
+  if (cached) return cached;
+
+  const corrupted = new Set<RetailerId>();
+  const entries = Object.values(prices.items);
+
+  for (const retailer of RETAILERS) {
+    const nonSeedQuotes: Array<{ price: number; seedPack: string }> = [];
+    for (const entry of entries) {
+      const q = entry.quotes[retailer];
+      if (q && q.status !== 'seed_fallback' && q.raw_price_lkr > 0) {
+        nonSeedQuotes.push({
+          price: Math.round(q.raw_price_lkr * 100) / 100,
+          seedPack: entry.seed.pack_label,
+        });
+      }
+    }
+
+    if (nonSeedQuotes.length < 5) continue;
+
+    const counts = new Map<number, { count: number; packs: Set<string> }>();
+    for (const item of nonSeedQuotes) {
+      let bucket = counts.get(item.price);
+      if (!bucket) {
+        bucket = { count: 0, packs: new Set<string>() };
+        counts.set(item.price, bucket);
+      }
+      bucket.count += 1;
+      bucket.packs.add(item.seedPack);
+    }
+
+    for (const bucket of counts.values()) {
+      const ratio = bucket.count / nonSeedQuotes.length;
+      if (
+        (ratio >= 0.4 && bucket.packs.size >= 3) ||
+        bucket.packs.size >= 5
+      ) {
+        corrupted.add(retailer);
+        break;
+      }
+    }
+  }
+
+  corruptedRetailersCache.set(prices, corrupted);
+  return corrupted;
+}
+
+export function isRetailerQuoteSane(
+  retailer: RetailerId,
+  quote: RetailerPriceQuote | undefined,
+  entry: FoodPriceEntry,
+  corruptedRetailers: Set<RetailerId>
+): quote is RetailerPriceQuote {
+  if (!quote || quote.lkr_per_100g_edible <= 0) return false;
+  if (quote.status === 'seed_fallback') return true;
+  if (corruptedRetailers.has(retailer)) return false;
+  if (!isPackLabelValid(quote.pack_label)) return false;
+
+  const seedPer100g = entry.seed.lkr_per_100g_edible;
+  if (seedPer100g > 0) {
+    if (
+      quote.lkr_per_100g_edible < seedPer100g * MIN_SEED_PRICE_RATIO ||
+      quote.lkr_per_100g_edible > seedPer100g * MAX_SEED_PRICE_RATIO
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function purchasePriceToPer100gEdible(
   purchaseUnitPriceLkr: number,
@@ -82,10 +183,12 @@ export function resolveFoodPrice(
     };
   }
 
-  // 3. Single-supermarket mode
+  const corruptedRetailers = getCorruptedRetailers(prices);
+
+  // 3. Single-supermarket mode (falls back cleanly to verified CRG/ARP/seed if feed failed sanity check)
   if (retailerSelection !== 'best_mix') {
     const quote = entry.quotes[retailerSelection];
-    if (quote && quote.lkr_per_100g_edible > 0) {
+    if (isRetailerQuoteSane(retailerSelection, quote, entry, corruptedRetailers)) {
       return {
         food_id: food.id,
         lkr_per_100g_edible: quote.lkr_per_100g_edible,
@@ -99,7 +202,7 @@ export function resolveFoodPrice(
     }
   }
 
-  // 4. Best Mix mode: cheapest valid quote across Cargills, Keells, Arpico (or seed)
+  // 4. Best Mix mode (and fallback): cheapest valid quote across Cargills, Keells, Arpico (or seed)
   let bestPer100g = entry.seed.lkr_per_100g_edible;
   let bestPurchase = entry.seed.raw_price_lkr;
   let bestSource: RetailerId | 'seed' = 'seed';
@@ -109,7 +212,10 @@ export function resolveFoodPrice(
 
   for (const r of RETAILERS) {
     const q = entry.quotes[r];
-    if (q && q.lkr_per_100g_edible > 0 && q.lkr_per_100g_edible <= bestPer100g) {
+    if (
+      isRetailerQuoteSane(r, q, entry, corruptedRetailers) &&
+      q.lkr_per_100g_edible <= bestPer100g
+    ) {
       bestPer100g = q.lkr_per_100g_edible;
       bestPurchase = q.raw_price_lkr;
       bestSource = r;

@@ -1,4 +1,11 @@
-import { ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
+import {
+  ChevronDown,
+  FlaskConical,
+  Info,
+  Pill,
+  ShieldAlert,
+} from 'lucide-react';
 import type {
   DailyOptimizationResult,
   DemographicProfile,
@@ -9,6 +16,9 @@ interface NutrientBarsCardProps {
   result: DailyOptimizationResult;
   profile: DemographicProfile;
   settings: OptimizerSettings;
+  horizonDays: 1 | 7;
+  isSolving: boolean;
+  onOpenPolaForFood: (foodId: string) => void;
 }
 
 interface BarSpec {
@@ -20,17 +30,27 @@ interface BarSpec {
   target: number;
   unit: string;
   decimals: number;
-  isUpperLimit?: boolean;
-  extraNote?: string;
 }
 
 export function NutrientBarsCard({
   result,
   profile,
   settings,
+  horizonDays,
+  isSolving,
+  onOpenPolaForFood,
 }: NutrientBarsCardProps) {
+  const [notesOpen, setNotesOpen] = useState(false);
+
   const t = profile.daily_targets_effective;
   const tot = result.totals;
+
+  const displayCost = result.totalCostLkr * horizonDays;
+  const monthlyLkr = Math.round(result.totalCostLkr * 30);
+  const shortProfileLabel = profile.label.replace(
+    /^Average Sri Lankan\s+/i,
+    'SL '
+  );
 
   const rows: BarSpec[] = [
     {
@@ -42,7 +62,6 @@ export function NutrientBarsCard({
       target: t.digestible_protein_g,
       unit: 'g',
       decimals: 1,
-      extraNote: `${Math.round((tot.digestible_protein_g / Math.max(tot.raw_protein_g, 0.1)) * 100)}% weighted PDCAAS`,
     },
     {
       id: 'iron',
@@ -55,10 +74,6 @@ export function NutrientBarsCard({
       target: t.absorbed_iron_mg,
       unit: 'mg',
       decimals: 2,
-      extraNote:
-        result.ironVitCBonusMg > 0.01
-          ? `Base ${tot.absorbed_iron_base_mg.toFixed(2)} + ${result.ironVitCBonusMg.toFixed(2)}mg Vit C (${((tot.absorbed_iron_total_mg / Math.max(tot.raw_iron_mg, 0.01)) * 100).toFixed(1)}% eff)`
-          : `${((tot.absorbed_iron_total_mg / Math.max(tot.raw_iron_mg, 0.01)) * 100).toFixed(1)}% absorbed`,
     },
     {
       id: 'zinc',
@@ -71,7 +86,6 @@ export function NutrientBarsCard({
       target: t.absorbed_zinc_mg,
       unit: 'mg',
       decimals: 2,
-      extraNote: `${((tot.absorbed_zinc_mg / Math.max(tot.raw_zinc_mg, 0.01)) * 100).toFixed(0)}% absorbed`,
     },
     {
       id: 'calcium',
@@ -82,226 +96,339 @@ export function NutrientBarsCard({
       target: t.absorbed_calcium_mg,
       unit: 'mg',
       decimals: 0,
-      extraNote: `${((tot.absorbed_calcium_mg / Math.max(tot.raw_calcium_mg, 0.01)) * 100).toFixed(0)}% absorbed`,
     },
     {
       id: 'vit_a',
       label: 'Vitamin A',
-      mechanism: '12:1 β-Carotene → RAE + Retinol',
+      mechanism: '12:1 β-Carotene + Retinol',
       rawValue: tot.retinol_mcg + tot.beta_carotene_mcg / 12,
       effectiveValue: tot.effective_vit_a_rae_mcg,
       target: t.vitamin_a_rae_mcg,
       unit: 'mcg',
       decimals: 0,
-      extraNote: `Retinol ${Math.round(tot.retinol_mcg)} / ${t.max_retinol_mcg} UL · β-car ${Math.round(tot.beta_carotene_mcg)} mcg`,
     },
     {
       id: 'vit_c',
       label: 'Vitamin C',
       mechanism:
         settings.greensPrep === 'raw_sambola'
-          ? 'Post-Cooking (Raw Sambola 100%)'
-          : 'Post-Cooking (Cooked Mallung 50%)',
+          ? 'Raw Sambola 100%'
+          : 'Cooked Mallung 50%',
       rawValue: tot.raw_vit_c_mg,
       effectiveValue: tot.effective_vit_c_mg,
       target: t.effective_vitamin_c_mg,
       unit: 'mg',
       decimals: 1,
-      extraNote: `${Math.round((tot.effective_vit_c_mg / Math.max(tot.raw_vit_c_mg, 0.01)) * 100)}% retained after prep`,
     },
     {
       id: 'vit_b12',
       label: 'Vitamin B12',
       mechanism: result.usedB12Supplement
-        ? 'Post-Cooking + B12 Tablet'
+        ? 'Retention + B12 Tablet'
         : 'Post-Cooking Retention',
       rawValue: tot.raw_b12_mcg,
       effectiveValue: tot.effective_b12_mcg,
       target: t.vitamin_b12_mcg,
       unit: 'mcg',
       decimals: 2,
-      extraNote: result.usedB12Supplement
-        ? 'Includes 1× 100mcg tablet (2.5mcg eff)'
-        : `${Math.round((tot.effective_b12_mcg / Math.max(tot.raw_b12_mcg, 0.01)) * 100)}% retained`,
-    },
-    {
-      id: 'fiber',
-      label: 'Dietary Fiber',
-      mechanism: 'Hard Floor ≥ 25g',
-      rawValue: tot.fiber_g,
-      effectiveValue: tot.fiber_g,
-      target: t.fiber_g,
-      unit: 'g',
-      decimals: 1,
-    },
-    {
-      id: 'sodium',
-      label: 'Sodium (UL)',
-      mechanism: 'Hard Ceiling ≤ 2,300mg',
-      rawValue: tot.sodium_mg,
-      effectiveValue: tot.sodium_mg,
-      target: t.max_sodium_mg,
-      unit: 'mg',
-      decimals: 0,
-      isUpperLimit: true,
     },
   ];
 
+  const retinolSafe = tot.retinol_mcg <= t.max_retinol_mcg + 5;
+  const fiberSafe = tot.fiber_g >= t.fiber_g - 0.2;
+  const sodiumSafe = tot.sodium_mg <= t.max_sodium_mg + 5;
+
   return (
-    <div className="space-y-5">
-      {/* Frame Section Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
-        <div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--fg)]">
-            Raw Label vs. Effective Absorbed Yield
-          </h2>
-          <p className="text-sm text-[var(--fg-muted)] mt-1">
-            Side-by-side bioavailability assay accounting for PDCAAS, phytates,
-            oxalates, cooking losses, and Vitamin C synergy.
-          </p>
+    <div className="space-y-3">
+      {/* 1. Main Assay & Cost Card */}
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden">
+        {/* Top 2-column KPI Strip */}
+        <div className="grid grid-cols-2 divide-x divide-[var(--line)] border-b border-[var(--line)]">
+          {/* Left KPI: Estimated Cost */}
+          <div className="p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+                Estimated Cost
+              </span>
+              {isSolving && (
+                <span className="font-mono text-[10px] text-[var(--bio-green)] whitespace-nowrap">
+                  Solving…
+                </span>
+              )}
+            </div>
+            <div className="mt-1 font-display text-2xl sm:text-[28px] font-bold tabular-nums leading-tight text-[var(--fg)]">
+              Rs. {displayCost.toFixed(2)}
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-[var(--muted)] tabular-nums">
+              {horizonDays === 1
+                ? `Daily · Rs. ${monthlyLkr.toLocaleString()}/mo`
+                : `Weekly · 7d (Rs. ${result.totalCostLkr.toFixed(0)}/day)`}
+            </div>
+          </div>
+
+          {/* Right KPI: Daily Energy */}
+          <div className="p-4">
+            <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
+              Daily Energy
+            </div>
+            <div className="mt-1 font-display text-2xl sm:text-[28px] font-bold tabular-nums leading-tight text-[var(--fg)]">
+              {Math.round(tot.kcal).toLocaleString()} kcal
+            </div>
+            <div className="mt-1 font-mono text-[11px] text-[var(--muted)] tabular-nums">
+              Target {t.kcal_min}–{t.kcal_max} kcal · {shortProfileLabel}
+            </div>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--fg-muted)]">
-          <span className="inline-flex items-center gap-1.5">
-            <span
-              className="h-2 w-3 rounded-xs"
-              style={{ backgroundColor: 'var(--accent)' }}
-            />
-            Effective Absorbed
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-3 rounded-xs bg-slate-400/25 border border-slate-400/50" />
-            Raw Label
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-3 w-0.5 bg-white/80" />
-            Target
-          </span>
-        </div>
-      </div>
-
-      {/* Main Assay Card */}
-      <div className="lab-card rounded-2xl p-5 space-y-4">
-        <div className="space-y-3.5">
-          {rows.map((row) => {
-            const effRatio = row.effectiveValue / Math.max(row.target, 0.001);
-            const rawRatio = row.rawValue / Math.max(row.target, 0.001);
-
-            const targetNotchPct = 70;
-            const effWidthPct = Math.min(100, effRatio * targetNotchPct);
-            const rawWidthPct = Math.min(100, rawRatio * targetNotchPct);
-
-            let barStyle: React.CSSProperties = {
-              width: `${effWidthPct}%`,
-              backgroundColor: 'var(--accent)',
-            };
-            let valueColor = 'text-[var(--accent-text)]';
-
-            if (row.isUpperLimit) {
-              if (effRatio > 1.005) {
-                barStyle = { width: `${effWidthPct}%`, backgroundColor: '#f43f5e' };
-                valueColor = 'text-rose-400';
-              } else if (effRatio > 0.85) {
-                barStyle = { width: `${effWidthPct}%`, backgroundColor: '#f59e0b' };
-                valueColor = 'text-amber-300';
-              } else {
-                barStyle = {
-                  width: `${effWidthPct}%`,
-                  backgroundColor: 'var(--accent)',
-                  opacity: 0.78,
-                };
-                valueColor = 'text-[var(--fg)]';
-              }
-            } else if (effRatio < 0.99) {
-              barStyle = { width: `${effWidthPct}%`, backgroundColor: '#f43f5e' };
-              valueColor = 'text-rose-400';
-            }
-
-            const showRawGhost =
-              !row.isUpperLimit &&
-              Math.abs(row.rawValue - row.effectiveValue) > row.target * 0.02;
-
-            return (
-              <div
-                key={row.id}
-                className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 sm:gap-4 items-center"
+        {/* Contextual Alerts (compact inline strips, only when applicable) */}
+        {settings.dietMode === 'strict_veg' &&
+          !settings.includeDairyInStrictVeg && (
+            <div className="px-4 py-2.5 bg-[var(--bio-green-soft)] border-b border-[var(--bio-green-border)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="flex items-start gap-2 text-xs text-[var(--fg)]">
+                <Pill className="h-3.5 w-3.5 text-[var(--bio-green)] shrink-0 mt-0.5" />
+                <span>
+                  <strong className="font-semibold text-[var(--bio-green)]">
+                    Plant-Only B12 Tablet:
+                  </strong>{' '}
+                  1× 100 mcg tablet included to meet the 2.4 mcg effective B12
+                  target without dairy or animal foods.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenPolaForFood('vitamin_b12_tablet')}
+                className="self-start sm:self-auto shrink-0 whitespace-nowrap rounded-md border border-[var(--bio-green-border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[10px] font-semibold text-[var(--bio-green)] hover:bg-[var(--bio-green)] hover:text-[var(--on-green)] transition cursor-pointer"
               >
-                {/* Left label */}
-                <div className="sm:col-span-4 min-w-0">
-                  <div className="flex items-baseline gap-2 flex-wrap">
-                    <span className="font-display text-sm font-semibold text-[var(--fg)]">
-                      {row.label}
-                    </span>
-                    <span className="font-mono text-[10px] text-[var(--fg-subtle)] truncate">
-                      {row.mechanism}
-                    </span>
-                  </div>
-                  {row.extraNote && (
-                    <div className="font-mono text-[10px] text-[var(--fg-muted)] truncate mt-0.5">
-                      {row.extraNote}
-                    </div>
-                  )}
-                </div>
+                Edit B12 Price
+              </button>
+            </div>
+          )}
 
-                {/* Center layered bar */}
-                <div className="sm:col-span-5">
-                  <div className="relative h-3.5 w-full rounded-full bg-black border border-[var(--line)] overflow-hidden">
+        {settings.teaCoffeeWithMeals && (
+          <div className="px-4 py-2.5 bg-[var(--bio-amber-soft)] border-b border-[var(--bio-amber-border)] flex items-start gap-2 text-xs text-[var(--fg)]">
+            <Info className="h-3.5 w-3.5 text-[var(--bio-amber)] shrink-0 mt-0.5" />
+            <span>
+              <strong className="font-semibold text-[var(--bio-amber)]">
+                0.55× Tea/Coffee Tannin Penalty:
+              </strong>{' '}
+              Mealtime polyphenols cut non-heme iron absorption by 45% (heme Fe
+              unaffected). Spacing tea 60+ min lowers basket cost.
+            </span>
+          </div>
+        )}
+
+        {result.deficits.length > 0 && (
+          <div className="px-4 py-2.5 bg-[var(--bio-crimson-soft)] border-b border-[var(--bio-crimson-border)] space-y-1.5">
+            <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--bio-crimson)]">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span>Constraint Shortfall (Best-Effort Plan)</span>
+            </div>
+            <ul className="space-y-1">
+              {result.deficits.map((d) => (
+                <li
+                  key={`${d.nutrientKey}-${d.direction}`}
+                  className="text-xs text-[var(--fg)]"
+                >
+                  <span className="font-mono font-semibold text-[var(--bio-crimson)]">
+                    {d.label}: {d.actual} {d.unit}{' '}
+                    {d.direction === 'below_min' ? '<' : '>'} {d.target}{' '}
+                    {d.unit}
+                  </span>{' '}
+                  <span className="text-[var(--muted)]">— {d.explanation}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Raw → Absorbed Bioavailability Assay Section */}
+        <div className="p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-bold text-[var(--fg)]">
+              Bioavailability Assay
+            </h2>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--muted)]">
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                <span className="h-2 w-2.5 rounded-[2px] bg-[var(--line-strong)]" />
+                Raw Label
+              </span>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                <span className="h-2 w-2.5 rounded-[2px] bg-[var(--bio-green)]" />
+                Effective Absorbed (daily)
+              </span>
+              <span className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                <span className="h-3 w-0.5 bg-[var(--fg)] opacity-60" />
+                Target
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {rows.map((row) => {
+              const effRatio = row.effectiveValue / Math.max(row.target, 0.001);
+              const rawRatio = row.rawValue / Math.max(row.target, 0.001);
+              const targetNotchPct = 70;
+              const effWidthPct = Math.min(100, effRatio * targetNotchPct);
+              const rawWidthPct = Math.min(100, rawRatio * targetNotchPct);
+              const isMet = effRatio >= 0.99;
+              const showRawGhost =
+                Math.abs(row.rawValue - row.effectiveValue) > row.target * 0.02;
+
+              return (
+                <div key={row.id} className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="min-w-0 flex items-baseline gap-1.5 truncate">
+                      <span className="text-xs font-semibold text-[var(--fg)] whitespace-nowrap">
+                        {row.label}
+                      </span>
+                      <span className="font-mono text-[10px] text-[var(--subtle)] truncate">
+                        {row.mechanism}
+                      </span>
+                    </div>
+
+                    <div className="font-mono text-[11px] tabular-nums shrink-0 whitespace-nowrap">
+                      <span
+                        className={`font-bold ${
+                          isMet
+                            ? 'text-[var(--bio-green)]'
+                            : 'text-[var(--bio-crimson)]'
+                        }`}
+                      >
+                        {row.effectiveValue.toFixed(row.decimals)}
+                      </span>
+                      <span className="text-[var(--muted)]">
+                        {' '}
+                        / {row.target} {row.unit}
+                      </span>
+                      {showRawGhost && (
+                        <span className="text-[10px] text-[var(--subtle)] ml-1">
+                          (Raw {row.rawValue.toFixed(row.decimals)})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="h-2.5 w-full rounded-full bg-[var(--surface-soft)] relative overflow-hidden border border-[var(--line)]">
                     {showRawGhost && (
                       <div
-                        className="absolute inset-y-0 left-0 bg-slate-400/20 border-r border-slate-300/45 transition-all duration-300"
+                        className="absolute inset-y-0 left-0 bg-[var(--line-strong)] transition-all duration-300"
                         style={{ width: `${rawWidthPct}%` }}
                         title={`Raw Label: ${row.rawValue.toFixed(row.decimals)} ${row.unit}`}
                       />
                     )}
                     <div
                       className="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
-                      style={barStyle}
+                      style={{
+                        width: `${effWidthPct}%`,
+                        backgroundColor: isMet
+                          ? 'var(--bio-green)'
+                          : 'var(--bio-crimson)',
+                      }}
                     />
                     <div
-                      className="absolute inset-y-0 w-0.5 bg-white/85 z-10"
+                      className="absolute inset-y-0 w-0.5 bg-[var(--fg)] opacity-60 z-10"
                       style={{ left: `${targetNotchPct}%` }}
                       title={`Target: ${row.target} ${row.unit}`}
                     />
                   </div>
                 </div>
-
-                {/* Right tabular numbers */}
-                <div className="sm:col-span-3 flex sm:flex-col sm:items-end justify-between font-mono tabular-nums">
-                  <div className="text-xs">
-                    <span className={`font-bold ${valueColor}`}>
-                      {row.effectiveValue.toFixed(row.decimals)}
-                    </span>
-                    <span className="text-[var(--fg-subtle)]">
-                      {' '}
-                      / {row.target} {row.unit}
-                    </span>
-                  </div>
-                  {showRawGhost && (
-                    <div className="text-[10px] text-[var(--fg-subtle)]">
-                      Raw {row.rawValue.toFixed(row.decimals)} {row.unit}
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
 
-        {/* Retinol Safety Footer */}
-        <div className="pt-3.5 border-t border-dashed border-[var(--line)] flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-[var(--fg-muted)]">
-          <span className="inline-flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-text)]" />
-            Preformed Retinol Toxicity Guard:{' '}
-            <strong className="text-[var(--fg)]">
-              {Math.round(tot.retinol_mcg)} / {t.max_retinol_mcg} mcg UL
-            </strong>
-          </span>
-          <span className="text-[10px] text-[var(--fg-subtle)]">
-            Chicken liver hard-capped ≤25g/day · Saturated fat display-only (
-            {tot.saturated_fat_g.toFixed(1)}g)
-          </span>
+        {/* Compact 3-Pill Safety Guardrails Footer */}
+        <div className="px-4 py-2.5 bg-[var(--surface-soft)] border-t border-[var(--line)] flex flex-wrap items-center gap-1.5">
+          <GuardrailPill
+            safe={retinolSafe}
+            text={`Retinol UL: ${Math.round(tot.retinol_mcg)} / ${t.max_retinol_mcg} mcg`}
+          />
+          <GuardrailPill
+            safe={fiberSafe}
+            text={`Fiber ${tot.fiber_g.toFixed(1)}g ≥ ${t.fiber_g} g`}
+          />
+          <GuardrailPill
+            safe={sodiumSafe}
+            text={`Sodium ${Math.round(tot.sodium_mg).toLocaleString()} ≤ ${t.max_sodium_mg.toLocaleString()} mg`}
+          />
         </div>
       </div>
+
+      {/* 2. Collapsible Biochemistry Notes Accordion */}
+      <div className="rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setNotesOpen((prev) => !prev)}
+          aria-expanded={notesOpen}
+          className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--surface-soft)] transition-colors"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <FlaskConical className="h-3.5 w-3.5 text-[var(--bio-green)] shrink-0" />
+            <span className="font-display text-xs font-semibold text-[var(--fg)] whitespace-nowrap">
+              Biochemistry Notes
+            </span>
+            <span className="font-mono text-[10px] text-[var(--subtle)] truncate">
+              PDCAAS · Phytate/Oxalate · Heme Fe · Retention
+            </span>
+          </div>
+          <ChevronDown
+            className={`h-4 w-4 text-[var(--muted)] shrink-0 transition-transform duration-200 ${
+              notesOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {notesOpen && (
+          <div className="px-4 pb-3.5 pt-2.5 border-t border-[var(--line)] space-y-2 text-xs text-[var(--muted)] leading-relaxed">
+            <p>
+              <strong className="font-semibold text-[var(--fg)]">
+                Protein (PDCAAS):
+              </strong>{' '}
+              Weighted digestibility scaling adjusts raw label protein to
+              absorbable yield (e.g. rice 0.62, dhal 0.64, egg/dairy/fish 1.00).
+            </p>
+            <p>
+              <strong className="font-semibold text-[var(--fg)]">
+                Iron (Heme vs Non-Heme &amp; Synergy):
+              </strong>{' '}
+              Heme iron is fixed at 25% absorption; non-heme iron is penalized
+              by phytates and tea tannins (0.55×) and enhanced up to +80% by
+              co-placed Vitamin C (Hallberg model).
+            </p>
+            <p>
+              <strong className="font-semibold text-[var(--fg)]">
+                Phytates, Oxalates &amp; Ca²⁺ Isolation:
+              </strong>{' '}
+              Soaking/sprouting boosts pulse Fe &amp; Zn availability; dairy
+              Ca²⁺ is isolated to Snack/Breakfast to prevent divalent
+              competition with main-meal iron.
+            </p>
+            <p>
+              <strong className="font-semibold text-[var(--fg)]">
+                Carotenoids &amp; Cooking Retention:
+              </strong>{' '}
+              12:1 β-carotene → RAE conversion requires ≥5 g micelle fat per
+              carotenoid meal; raw greens sambola retains ~100% Vitamin C vs
+              ~50% in cooked mallung; chicken liver is capped ≤25 g/day to
+              respect the 3,000 mcg Retinol UL.
+            </p>
+          </div>
+        )}
+      </div>
     </div>
+  );
+}
+
+function GuardrailPill({ safe, text }: { safe: boolean; text: string }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium tabular-nums whitespace-nowrap shrink-0 ${
+        safe
+          ? 'border-[var(--bio-green-border)] bg-[var(--bio-green-soft)] text-[var(--bio-green)]'
+          : 'border-[var(--bio-crimson-border)] bg-[var(--bio-crimson-soft)] text-[var(--bio-crimson)]'
+      }`}
+    >
+      {text}
+    </span>
   );
 }

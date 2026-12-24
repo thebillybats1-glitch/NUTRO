@@ -77,12 +77,82 @@ interface BuiltModel {
   candidates: CandidateVar[];
 }
 
+/**
+ * Practical daily minimum gram floors when a food is selected in Realistic SL Plate mode.
+ * Prevents uncookable LP basis micro-slivers (e.g. 2g dry kadala, 3g dry string-hopper flour).
+ */
+export function getPracticalMinDailyGrams(food: FoodItem): number {
+  if (food.unit_step_g && food.unit_step_g > 0) {
+    return food.unit_step_g;
+  }
+  if (food.is_supplement || food.category === 'condiment_acid') {
+    return 0;
+  }
+
+  let floor = 15;
+  switch (food.category) {
+    case 'grain_staple':
+      floor = food.id === 'bread_wholemeal' ? 30 : 20;
+      break;
+    case 'pulse_legume':
+      floor = 20;
+      break;
+    case 'vegetable':
+      floor = 20;
+      break;
+    case 'leafy_green':
+      floor = food.id === 'curry_leaves_karapincha' ? 10 : 20;
+      break;
+    case 'fruit':
+      floor = 15;
+      break;
+    case 'fish_seafood':
+      floor = food.id === 'maldive_fish_umbalakada' ? 5 : 15;
+      break;
+    case 'meat_poultry':
+      floor = food.id === 'chicken_liver' ? 15 : 25;
+      break;
+    case 'packaged_protein':
+      floor = 20;
+      break;
+    case 'dairy':
+      floor = food.id === 'milk_powder_highland' ? 15 : 50;
+      break;
+    case 'nut_seed':
+      floor = 10;
+      break;
+    case 'fat_coconut':
+      if (food.id === 'coconut_oil' || food.id === 'vegetable_oil_sunflower') {
+        floor = 5;
+      } else if (food.id === 'coconut_milk_powder') {
+        floor = 10;
+      } else if (food.id === 'pol_kiri_fresh') {
+        floor = 30;
+      } else {
+        floor = 15;
+      }
+      break;
+    default:
+      floor = 10;
+  }
+
+  return Math.min(floor, food.max_daily_g);
+}
+
+interface LpCleanupOptions {
+  excludedVarNames?: Set<string>;
+  semiContinuousMins?: Map<string, number>;
+  maxDistinctPulses?: number;
+}
+
 function buildLpProblem(
   candidates: CandidateVar[],
   profile: DemographicProfile,
   settings: OptimizerSettings,
-  excludedVarNames: Set<string> = new Set()
+  options: LpCleanupOptions = {}
 ): BuiltModel {
+  const excludedVarNames = options.excludedVarNames ?? new Set<string>();
+  const semiContinuousMins = options.semiContinuousMins ?? new Map<string, number>();
   const active = candidates.filter((c) => !excludedVarNames.has(c.varName));
   const t = profile.daily_targets_effective;
 
@@ -244,11 +314,60 @@ function buildLpProblem(
     );
   }
 
-  // Variable bounds
+  // Variable bounds & optional semi-continuous / pulse-cardinality binary guards
   const bounds: string[] = [];
+  const binaries: string[] = [];
+  const binaryVarForCandidate = new Map<string, string>();
+
+  const ensureBinaryIndicator = (c: CandidateVar, minUnits: number): string => {
+    const existing = binaryVarForCandidate.get(c.varName);
+    if (existing) return existing;
+    const binName = `y_${c.varName}`;
+    binaryVarForCandidate.set(c.varName, binName);
+    binaries.push(binName);
+    bounds.push(` 0 <= ${binName} <= 1`);
+    // Upper bound link: x_i - U_i * y_i <= 0
+    constraints.push(
+      ` sc_ub_${c.varName}: ${buildLinearExpr([
+        [1, c.varName],
+        [-c.upperBound, binName],
+      ])} <= 0`
+    );
+    if (minUnits > 0) {
+      // Lower bound link: x_i - L_i * y_i >= 0
+      constraints.push(
+        ` sc_lb_${c.varName}: ${buildLinearExpr([
+          [1, c.varName],
+          [-minUnits, binName],
+        ])} >= 0`
+      );
+    }
+    return binName;
+  };
+
   for (const c of active) {
     bounds.push(` ${fmtCoef(c.lowerBound)} <= ${c.varName} <= ${fmtCoef(c.upperBound)}`);
+    const minUnits = semiContinuousMins.get(c.varName);
+    if (minUnits !== undefined && minUnits > 0 && minUnits <= c.upperBound) {
+      ensureBinaryIndicator(c, minUnits);
+    }
   }
+
+  if (options.maxDistinctPulses !== undefined && options.maxDistinctPulses > 0) {
+    const pulseCandidates = active.filter((c) => c.food.category === 'pulse_legume');
+    if (pulseCandidates.length > options.maxDistinctPulses) {
+      const pulseBinTerms: Array<[number, string]> = pulseCandidates.map((c) => {
+        const minG = getPracticalMinDailyGrams(c.food);
+        const minUnits = minG / c.gramsPerVarUnit;
+        const binName = ensureBinaryIndicator(c, minUnits);
+        return [1, binName];
+      });
+      constraints.push(
+        ` max_distinct_pulses: ${buildLinearExpr(pulseBinTerms)} <= ${options.maxDistinctPulses}`
+      );
+    }
+  }
+
   bounds.push(` 0 <= iron_vitc_bonus <= 5`);
   for (const sl of slacks) {
     bounds.push(` ${sl.name} >= 0`);
@@ -267,6 +386,9 @@ function buildLpProblem(
 
   if (generals.length > 0) {
     lines.push('Generals', ` ${generals.join(' ')}`);
+  }
+  if (binaries.length > 0) {
+    lines.push('Binaries', ` ${binaries.join(' ')}`);
   }
   lines.push('End');
 
@@ -602,7 +724,7 @@ export async function optimizeDailyMeals(
 
   // Pass 1: Solve full LP/MILP
   const pass1Built = buildLpProblem(candidates, profile, settings);
-  const pass1Result = evaluateSolution(
+  let bestResult = evaluateSolution(
     highs,
     pass1Built,
     profile,
@@ -610,51 +732,65 @@ export async function optimizeDailyMeals(
     performance.now() - start
   );
 
-  // Pass 2 (Realistic Plate dust suppression): remove < 5g continuous non-condiment/non-supplement micro-portions
-  if (settings.plateMode === 'realistic' && pass1Result.status !== 'error') {
-    const dustIds = new Set(
-      pass1Result.items
-        .filter(
-          (item) =>
-            !item.food.unit_step_g &&
-            !item.food.is_supplement &&
-            !item.food.is_splittable_fat &&
-            item.food.category !== 'condiment_acid' &&
-            item.grams < 5
-        )
-        .map((item) => item.food.id)
-    );
+  // Iterative lazy semi-continuous cleanup (Realistic SL Plate mode):
+  // Enforces practical cookable portion floors (e.g. >= 20g dry grains/pulses/veg) and caps
+  // distinct pulses to <= 2 without breaking any nutritional constraints.
+  if (settings.plateMode === 'realistic' && bestResult.status !== 'error') {
+    const candidateByFoodId = new Map(candidates.map((c) => [c.food.id, c]));
+    const semiContinuousMins = new Map<string, number>();
+    let enforcePulseCap = false;
 
-    if (dustIds.size > 0) {
-      const excludedVars = new Set(
-        candidates
-          .filter((c) => dustIds.has(c.food.id))
-          .map((c) => c.varName)
-      );
-      const pass2Built = buildLpProblem(
-        candidates,
-        profile,
-        settings,
-        excludedVars
-      );
-      const pass2Result = evaluateSolution(
+    for (let iter = 0; iter < 5; iter++) {
+      let addedConstraint = false;
+
+      for (const item of bestResult.items) {
+        const minG = getPracticalMinDailyGrams(item.food);
+        if (minG > 0 && item.grams + 0.05 < minG) {
+          const cand = candidateByFoodId.get(item.food.id);
+          if (cand && !semiContinuousMins.has(cand.varName)) {
+            semiContinuousMins.set(cand.varName, minG / cand.gramsPerVarUnit);
+            addedConstraint = true;
+          }
+        }
+      }
+
+      const distinctPulses = bestResult.items.filter(
+        (item) => item.food.category === 'pulse_legume'
+      ).length;
+      if (distinctPulses > 2 && !enforcePulseCap) {
+        enforcePulseCap = true;
+        addedConstraint = true;
+      }
+
+      if (!addedConstraint) break;
+
+      const cleanedBuilt = buildLpProblem(candidates, profile, settings, {
+        semiContinuousMins,
+        maxDistinctPulses: enforcePulseCap ? 2 : undefined,
+      });
+      const cleanedResult = evaluateSolution(
         highs,
-        pass2Built,
+        cleanedBuilt,
         profile,
         settings,
         performance.now() - start
       );
 
-      // Accept cleaner plate if it doesn't worsen deficit count and stays within +5% cost
       if (
-        pass2Result.status !== 'error' &&
-        pass2Result.deficits.length <= pass1Result.deficits.length &&
-        pass2Result.totalCostLkr <= pass1Result.totalCostLkr * 1.05
+        cleanedResult.status !== 'error' &&
+        cleanedResult.deficits.length <= bestResult.deficits.length &&
+        cleanedResult.totalCostLkr <= pass1ResultCostCap(bestResult.totalCostLkr)
       ) {
-        return pass2Result;
+        bestResult = cleanedResult;
+      } else {
+        break;
       }
     }
   }
 
-  return pass1Result;
+  return bestResult;
+}
+
+function pass1ResultCostCap(currentCostLkr: number): number {
+  return currentCostLkr * 1.15;
 }

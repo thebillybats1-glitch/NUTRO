@@ -39,6 +39,29 @@ const MEAL_META: Record<MealSlotId, { title: string; subtitle: string }> = {
 
 const CAROTENOID_FAT_MIN_G = 5.0;
 const CAROTENOID_FAT_TARGET_G = 8.0;
+const MAX_DISTINCT_PULSES_PER_SLOT = 2;
+const MIN_SPLIT_STAPLE_G = 20.0;
+
+function countDistinctPulses(allocs: InternalAllocation[]): number {
+  return allocs.filter((a) => a.item.food.category === 'pulse_legume').length;
+}
+
+function pickPulseSlot(
+  slots: Record<MealSlotId, InternalAllocation[]>,
+  preferred: MealSlotId[],
+  foodId: string
+): MealSlotId {
+  for (const mealId of preferred) {
+    const alreadyPresent = slots[mealId].some((a) => a.item.food.id === foodId);
+    if (alreadyPresent || countDistinctPulses(slots[mealId]) < MAX_DISTINCT_PULSES_PER_SLOT) {
+      return mealId;
+    }
+  }
+  // Fallback: slot with fewest pulses among main meals
+  const fallbackOrder: MealSlotId[] = ['lunch', 'breakfast', 'dinner'];
+  fallbackOrder.sort((a, b) => countDistinctPulses(slots[a]) - countDistinctPulses(slots[b]));
+  return fallbackOrder[0];
+}
 
 function formatDisplayAmount(item: BasketItem, grams: number): string {
   const f = item.food;
@@ -194,9 +217,10 @@ export function splitDailyBasketIntoMeals(
 
   // 2. RULE 2: Dairy Calcium Separation -> Snack / Tea-Time (overflow to Breakfast if very large, NEVER Lunch/Dinner)
   for (const dairy of dairyItems) {
+    const minDairySplitG = dairy.food.id === 'milk_powder_highland' ? 15 : 50;
     if (mealKcal(slots.snack) < 280) {
       addAllocation(slots, 'snack', dairy, dairy.grams, 'Dairy Ca Separated');
-    } else {
+    } else if (dairy.grams * 0.4 >= minDairySplitG) {
       const toSnack = dairy.grams * 0.6;
       addAllocation(slots, 'snack', dairy, toSnack, 'Dairy Ca Separated');
       addAllocation(
@@ -206,6 +230,8 @@ export function splitDailyBasketIntoMeals(
         dairy.grams - toSnack,
         'Dairy Ca Separated'
       );
+    } else {
+      addAllocation(slots, 'breakfast', dairy, dairy.grams, 'Dairy Ca Separated');
     }
   }
 
@@ -234,54 +260,84 @@ export function splitDailyBasketIntoMeals(
 
   for (const bg of breakfastGrains) {
     if (riceGrains.length > 0) {
-      // Dedicated breakfast/dinner flour or bread
-      if (bg.grams > 100) {
+      // Dedicated breakfast/dinner flour or bread (only split when each share >= 20g)
+      if (bg.grams >= 100) {
         addAllocation(slots, 'breakfast', bg, bg.grams * 0.6);
         addAllocation(slots, 'dinner', bg, bg.grams * 0.4);
       } else {
         addAllocation(slots, 'breakfast', bg, bg.grams);
       }
-    } else {
+    } else if (bg.grams >= MIN_SPLIT_STAPLE_G / 0.3) {
       addAllocation(slots, 'breakfast', bg, bg.grams * 0.3);
       addAllocation(slots, 'lunch', bg, bg.grams * 0.4);
       addAllocation(slots, 'dinner', bg, bg.grams * 0.3);
+    } else if (bg.grams >= MIN_SPLIT_STAPLE_G * 2) {
+      addAllocation(slots, 'lunch', bg, bg.grams * 0.55);
+      addAllocation(slots, 'dinner', bg, bg.grams * 0.45);
+    } else {
+      const targetSlot: MealSlotId =
+        mealKcal(slots.breakfast) < 180 ? 'breakfast' : 'lunch';
+      addAllocation(slots, targetSlot, bg, bg.grams);
     }
   }
 
   const hasBreakfastCarb = mealKcal(slots.breakfast) >= 180;
   for (const rice of riceGrains) {
-    if (!hasBreakfastCarb) {
+    if (!hasBreakfastCarb && rice.grams >= MIN_SPLIT_STAPLE_G / 0.25) {
       addAllocation(slots, 'breakfast', rice, rice.grams * 0.25);
       addAllocation(slots, 'lunch', rice, rice.grams * 0.45);
       addAllocation(slots, 'dinner', rice, rice.grams * 0.3);
-    } else {
+    } else if (rice.grams >= MIN_SPLIT_STAPLE_G * 2.25) {
       addAllocation(slots, 'lunch', rice, rice.grams * 0.55);
       addAllocation(slots, 'dinner', rice, rice.grams * 0.45);
+    } else {
+      addAllocation(slots, 'lunch', rice, rice.grams);
     }
   }
 
-  // 5. Pulses -> Classic SL meal placement
+  // 5. Pulses -> Classic SL meal placement (strictly <= 2 distinct pulses per meal slot & >= 20g per split)
   for (const pulse of pulseItems) {
     if (
       pulse.food.id === 'kadala_chickpea' ||
       pulse.food.id === 'mung_beans' ||
       pulse.food.id === 'cowpea_red'
     ) {
-      if (pulse.grams > 55) {
-        addAllocation(slots, 'breakfast', pulse, pulse.grams * 0.6);
-        addAllocation(slots, 'lunch', pulse, pulse.grams * 0.4);
+      const primary = pickPulseSlot(slots, ['breakfast', 'dinner', 'lunch'], pulse.food.id);
+      const secondary = pickPulseSlot(
+        slots,
+        (['lunch', 'dinner', 'breakfast'] as MealSlotId[]).filter((m) => m !== primary),
+        pulse.food.id
+      );
+      const canSplit =
+        pulse.grams >= 55 &&
+        countDistinctPulses(slots[primary]) < MAX_DISTINCT_PULSES_PER_SLOT &&
+        countDistinctPulses(slots[secondary]) < MAX_DISTINCT_PULSES_PER_SLOT;
+      if (canSplit) {
+        addAllocation(slots, primary, pulse, pulse.grams * 0.6);
+        addAllocation(slots, secondary, pulse, pulse.grams * 0.4);
       } else {
-        addAllocation(slots, 'breakfast', pulse, pulse.grams);
+        addAllocation(slots, primary, pulse, pulse.grams);
       }
     } else if (pulse.food.id === 'dhal_red_lentil') {
-      if (pulse.grams >= 50) {
-        addAllocation(slots, 'lunch', pulse, pulse.grams * 0.55);
-        addAllocation(slots, 'dinner', pulse, pulse.grams * 0.45);
+      const primary = pickPulseSlot(slots, ['lunch', 'dinner', 'breakfast'], pulse.food.id);
+      const secondary = pickPulseSlot(
+        slots,
+        (['dinner', 'lunch', 'breakfast'] as MealSlotId[]).filter((m) => m !== primary),
+        pulse.food.id
+      );
+      const canSplit =
+        pulse.grams >= 50 &&
+        countDistinctPulses(slots[primary]) < MAX_DISTINCT_PULSES_PER_SLOT &&
+        countDistinctPulses(slots[secondary]) < MAX_DISTINCT_PULSES_PER_SLOT;
+      if (canSplit) {
+        addAllocation(slots, primary, pulse, pulse.grams * 0.55);
+        addAllocation(slots, secondary, pulse, pulse.grams * 0.45);
       } else {
-        addAllocation(slots, 'lunch', pulse, pulse.grams);
+        addAllocation(slots, primary, pulse, pulse.grams);
       }
     } else {
-      addAllocation(slots, 'lunch', pulse, pulse.grams);
+      const target = pickPulseSlot(slots, ['lunch', 'dinner', 'breakfast'], pulse.food.id);
+      addAllocation(slots, target, pulse, pulse.grams);
     }
   }
 
@@ -455,20 +511,38 @@ export function splitDailyBasketIntoMeals(
     }
   }
 
-  // Second priority: distribute remaining splittable fats realistically across Lunch, Dinner, Breakfast
+  // Second priority: distribute remaining splittable fats realistically without tiny slivers
   for (const pool of fatRemaining) {
     if (pool.gramsLeft <= 0.2) continue;
     const isGratedPol = pool.item.food.id === 'pol_grated_fresh';
     const rem = pool.gramsLeft;
     if (isGratedPol) {
-      // Pol sambol / mallung spread across breakfast + lunch + dinner
-      addAllocation(slots, 'breakfast', pool.item, rem * 0.4);
-      addAllocation(slots, 'lunch', pool.item, rem * 0.35);
-      addAllocation(slots, 'dinner', pool.item, rem * 0.25);
-    } else {
+      if (rem >= 30) {
+        addAllocation(slots, 'breakfast', pool.item, rem * 0.4);
+        addAllocation(slots, 'lunch', pool.item, rem * 0.35);
+        addAllocation(slots, 'dinner', pool.item, rem * 0.25);
+      } else if (rem >= 18) {
+        addAllocation(slots, 'breakfast', pool.item, rem * 0.5);
+        addAllocation(slots, 'lunch', pool.item, rem * 0.5);
+      } else {
+        const target: MealSlotId =
+          slots.lunch.some((a) => a.item.food.id === pool.item.food.id)
+            ? 'lunch'
+            : slots.breakfast.some((a) => a.item.food.id === pool.item.food.id)
+              ? 'breakfast'
+              : 'dinner';
+        addAllocation(slots, target, pool.item, rem);
+      }
+    } else if (rem >= 10) {
       // Pol kiri / oil split between lunch & dinner curries
       addAllocation(slots, 'lunch', pool.item, rem * 0.55);
       addAllocation(slots, 'dinner', pool.item, rem * 0.45);
+    } else {
+      const target: MealSlotId =
+        slots.dinner.some((a) => a.item.food.id === pool.item.food.id)
+          ? 'dinner'
+          : 'lunch';
+      addAllocation(slots, target, pool.item, rem);
     }
     pool.gramsLeft = 0;
   }

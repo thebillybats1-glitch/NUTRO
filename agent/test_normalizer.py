@@ -83,6 +83,50 @@ class TestPriceNormalizerAndFallback(unittest.TestCase):
         # Blocked retailer retains seed_fallback gracefully without crashing
         self.assertEqual(merged["items"]["rice_red_kekulu"]["quotes"]["cargills"]["status"], "seed_fallback")
 
+    def test_rejects_flat_price_corrupted_retailer_feed(self) -> None:
+        poisoned_fids = [
+            "oats_rolled",
+            "sprats_dry_haalmasso",
+            "curd_buffalo",
+            "coconut_oil",
+            "mung_beans",
+            "kadala_chickpea",
+        ]
+        live_quotes = {
+            "keells": [
+                ScrapedQuote(
+                    food_id=fid,
+                    retailer="keells",
+                    raw_price_lkr=202.0,
+                    pack_label="25",
+                    product_title="25",
+                    product_url="https://www.keellssuper.com/product",
+                )
+                for fid in poisoned_fids
+            ],
+            "cargills": [],
+            "arpico": [],
+        }
+        statuses = {
+            "keells": {"status": "live", "last_attempt_at": "2026-12-24T08:00:00Z", "live_items": 6},
+            "cargills": {"status": "blocked_fallback", "last_attempt_at": "2026-12-24T08:00:00Z", "live_items": 0},
+            "arpico": {"status": "blocked_fallback", "last_attempt_at": "2026-12-24T08:00:00Z", "live_items": 0},
+        }
+        merged = merge_quotes_into_dataset(
+            foods_doc=self.foods_doc,
+            seed_doc=self.seed_doc,
+            existing_latest=None,
+            live_quotes_by_retailer=live_quotes,
+            retailer_statuses=statuses,
+            now_iso="2026-12-24T08:00:00Z",
+        )
+        self.assertEqual(merged["retailer_run_status"]["keells"]["status"], "blocked_fallback")
+        self.assertEqual(merged["retailer_run_status"]["keells"]["live_items"], 0)
+        for fid in poisoned_fids:
+            k_quote = merged["items"][fid]["quotes"]["keells"]
+            self.assertEqual(k_quote["status"], "seed_fallback")
+            self.assertNotEqual(k_quote["raw_price_lkr"], 202.0)
+
 
 if __name__ == "__main__":
     unittest.main()

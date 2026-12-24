@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, FlaskConical, Github, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpRight, Github } from 'lucide-react';
 import foodsJson from './data_bridge/foods';
 import profilesJson from './data_bridge/profiles';
 import pricesJson from './data_bridge/prices';
@@ -21,19 +21,14 @@ import {
   loadPriceOverrides,
   savePriceOverride,
 } from './storage/overrides';
-import { LabFrame } from './components/LabFrame';
-import {
-  FloatingDock,
-  GITHUB_URL,
-  INDICATOR_META,
-  type IndicatorId,
-} from './components/FloatingDock';
-import { ControlBar } from './components/ControlBar';
-import { HeroCostStrip } from './components/HeroCostStrip';
+import { TopBar, type ThemeMode } from './components/TopBar';
+import { ControlBar, type HorizonDays } from './components/ControlBar';
 import { NutrientBarsCard } from './components/NutrientBarsCard';
 import { MealPlanGrid } from './components/MealPlanGrid';
 import { DailyBasketTable } from './components/DailyBasketTable';
 import { PolaOverrideDrawer } from './components/PolaOverrideDrawer';
+
+const GITHUB_URL = 'https://github.com/thebillybats1-glitch/NUTRO';
 
 const DEFAULT_SETTINGS: OptimizerSettings = {
   profileId: 'lk_male_avg',
@@ -46,24 +41,13 @@ const DEFAULT_SETTINGS: OptimizerSettings = {
   retailer: 'best_mix',
 };
 
-const INDICATOR_ORDER: IndicatorId[] = ['copper', 'sodium', 'phenol'];
-
-function formatColomboTime(): string {
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Asia/Colombo',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    }).format(new Date());
-  } catch {
-    return new Date().toTimeString().slice(0, 8);
-  }
-}
+type LeftTab = 'meals' | 'ledger';
 
 export function App() {
   const [settings, setSettings] = useState<OptimizerSettings>(DEFAULT_SETTINGS);
+  const [horizonDays, setHorizonDays] = useState<HorizonDays>(1);
+  const [leftTab, setLeftTab] = useState<LeftTab>('meals');
+  const [solveNonce, setSolveNonce] = useState(0);
   const [overrides, setOverrides] = useState<Record<string, UserPriceOverride>>(
     {}
   );
@@ -72,76 +56,35 @@ export function App() {
   const [isSolving, setIsSolving] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [focusFoodId, setFocusFoodId] = useState<string | null>(null);
-  const [activeSection, setActiveSection] = useState('bench');
-  const [colomboTime, setColomboTime] = useState(formatColomboTime);
-  const [indicator, setIndicator] = useState<IndicatorId>(() => {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
-      const saved = localStorage.getItem('nutro_indicator');
-      if (saved === 'copper' || saved === 'sodium' || saved === 'phenol') {
+      const saved = localStorage.getItem('nutro_theme');
+      if (saved === 'dark' || saved === 'light') {
         return saved;
       }
     } catch {
-      // ignore
+      // ignore storage errors
     }
-    return 'copper';
+    return 'light';
   });
 
-  // Sync indicator accent to <html data-indicator="..."> + localStorage
+  // Sync light/dark theme attribute + meta theme-color
   useEffect(() => {
-    document.documentElement.dataset.indicator = indicator;
+    document.documentElement.dataset.theme = theme;
     try {
-      localStorage.setItem('nutro_indicator', indicator);
+      localStorage.setItem('nutro_theme', theme);
     } catch {
-      // ignore
+      // ignore storage errors
     }
-  }, [indicator]);
-
-  const cycleIndicator = useCallback(() => {
-    setIndicator((prev) => {
-      const idx = INDICATOR_ORDER.indexOf(prev);
-      return INDICATOR_ORDER[(idx + 1) % INDICATOR_ORDER.length];
-    });
-  }, []);
-
-  // Keyboard shortcut: Press P to cycle chemistry indicator (like reference portfolio)
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'p') {
-        cycleIndicator();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [cycleIndicator]);
-
-  // Live Colombo telemetry clock
-  useEffect(() => {
-    const id = window.setInterval(() => setColomboTime(formatColomboTime()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  // Track active frame for the floating dock
-  useEffect(() => {
-    const ids = ['bench', 'nutrients', 'meals', 'ledger'];
-    const obs = new IntersectionObserver(
-      (entries) => {
-        const visible = entries
-          .filter((e) => e.isIntersecting)
-          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
-        if (visible[0]?.target.id) {
-          setActiveSection(visible[0].target.id);
-        }
-      },
-      { rootMargin: '-20% 0px -55% 0px', threshold: [0.1, 0.35] }
-    );
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (el) obs.observe(el);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', theme === 'dark' ? '#0F1110' : '#F7F6F2');
     }
-    return () => obs.disconnect();
-  }, [result !== null]);
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
 
   // Hydrate persisted Local Pola Overrides from IndexedDB / LocalStorage
   useEffect(() => {
@@ -170,7 +113,7 @@ export function App() {
     [settings.retailer, overrides]
   );
 
-  // Solve LP/MILP via client-side HiGHS WASM whenever inputs change
+  // Solve LP/MILP via client-side HiGHS WASM whenever inputs change or user clicks Re-Optimize
   useEffect(() => {
     if (!overridesLoaded) return;
     let cancelled = false;
@@ -193,7 +136,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [overridesLoaded, resolvedPrices, profile, settings]);
+  }, [overridesLoaded, resolvedPrices, profile, settings, solveNonce]);
 
   const splitPlan = useMemo(() => {
     if (!result || result.status === 'error') return null;
@@ -236,212 +179,144 @@ export function App() {
     setDrawerOpen(true);
   };
 
+  const handleReOptimize = useCallback(() => {
+    setSolveNonce((n) => n + 1);
+  }, []);
+
   const overrideCount = Object.keys(overrides).length;
 
   return (
-    <div className="min-h-screen bg-dot-grid text-[var(--fg)] pb-28">
-      <main className="mx-auto max-w-[1152px] px-4 sm:px-6 md:px-10 py-6 md:py-8 space-y-6 md:space-y-8">
-        {/* FRAME 01: ANALYTICAL BENCH (Hero + Controls + KPI Strip) */}
-        <LabFrame
-          id="bench"
-          frameNumber="01"
-          label="Analytical Bench"
-          metaRight={
-            <a
-              href={GITHUB_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 hover:text-[var(--accent-text)] transition"
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)] transition-colors duration-150">
+      <TopBar
+        theme={theme}
+        isSolving={isSolving}
+        solveTimeMs={result ? result.solveTimeMs : null}
+        overrideCount={overrideCount}
+        onToggleTheme={toggleTheme}
+        onOpenPola={() => openDrawerForFood(null)}
+      />
+
+      <main className="mx-auto max-w-[1080px] px-4 sm:px-6 pt-3 pb-10 space-y-4">
+        <ControlBar
+          settings={settings}
+          horizonDays={horizonDays}
+          isSolving={isSolving}
+          onChange={setSettings}
+          onHorizonChange={setHorizonDays}
+          onReOptimize={handleReOptimize}
+        />
+
+        {result && result.status !== 'error' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+            {/* Left Column (~58%): Unified Meals / Grocery Ledger Card */}
+            <section
+              aria-label="Meal Plan and Grocery Ledger"
+              className="lg:col-span-7 rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden"
             >
-              <span>thebillybats1-glitch / NUTRO</span>
-              <ArrowUpRight className="h-3 w-3" />
-            </a>
-          }
-        >
-          <div className="space-y-6">
-            {/* Top Status & Live Colombo Telemetry Pills */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="pill-accent-soft inline-flex items-center gap-2 rounded-full px-3 py-1 font-mono text-xs">
-                <span
-                  className="h-2 w-2 rounded-full animate-pulse"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                  aria-hidden="true"
+              <div className="px-4 py-2.5 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="tablist"
+                  aria-label="Workbench view"
+                  className="seg-track inline-flex items-center gap-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftTab === 'meals'}
+                    onClick={() => setLeftTab('meals')}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                      leftTab === 'meals'
+                        ? 'seg-btn-active font-semibold'
+                        : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                    }`}
+                  >
+                    Meals
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftTab === 'ledger'}
+                    onClick={() => setLeftTab('ledger')}
+                    className={`rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                      leftTab === 'ledger'
+                        ? 'seg-btn-active font-semibold'
+                        : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                    }`}
+                  >
+                    Grocery Ledger
+                    <span className="ml-1.5 font-mono text-[10px] text-[var(--subtle)]">
+                      {result.items.length}
+                    </span>
+                  </button>
+                </div>
+
+                <span className="font-mono text-[11px] text-[var(--subtle)] whitespace-nowrap">
+                  {leftTab === 'meals'
+                    ? '4 Daily Slots · Chronological'
+                    : `${pricesJson.location} · ${horizonDays === 1 ? 'Daily (1d)' : 'Weekly (7d)'}`}
+                </span>
+              </div>
+
+              {leftTab === 'meals' && splitPlan && (
+                <MealPlanGrid split={splitPlan} />
+              )}
+
+              {leftTab === 'ledger' && (
+                <DailyBasketTable
+                  items={result.items}
+                  totalCostLkr={result.totalCostLkr}
+                  settings={settings}
+                  horizonDays={horizonDays}
+                  onEditPrice={(foodId) => openDrawerForFood(foodId)}
                 />
-                <span>
-                  {isSolving
-                    ? 'HiGHS WASM Solving…'
-                    : result?.deficits.length === 0
-                      ? 'Bioavailability LP · Optimal'
-                      : 'Bioavailability LP · Best-Effort'}
-                </span>
-              </div>
+              )}
+            </section>
 
-              <div className="inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-black/80 px-3.5 py-1 font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
-                <FlaskConical className="h-3 w-3 text-[var(--accent-text)]" />
-                <span>
-                  Experimental · In Progress · {foodsJson.foods.length} SL Foods · Colombo, LK ·{' '}
-                  <strong className="text-[var(--fg)]">{colomboTime}</strong>
-                </span>
-              </div>
-            </div>
-
-            {/* Hero Display Typography & Actions */}
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5">
-              <div className="space-y-2.5 max-w-2xl">
-                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--accent-text)]">
-                  SRI LANKAN BIOAVAILABILITY ENGINE · MOH SOUTH ASIAN BMI 21.0
-                </p>
-                <h1 className="font-display text-4xl sm:text-5xl md:text-[54px] font-bold tracking-tight leading-[1.03] text-[var(--fg)]">
-                  NUTRO LK
-                </h1>
-                <p className="text-sm sm:text-base text-[var(--fg-muted)] leading-relaxed">
-                  Client-side Mixed-Integer Linear Program optimizing minimum-cost
-                  Sri Lankan daily meals in <span className="font-mono text-[var(--fg)]">LKR</span>{' '}
-                  — modeling PDCAAS protein, phytate &amp; oxalate losses, tea
-                  tannins, 12:1 β-carotene RAE, and Hallberg Vitamin C iron synergy.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openDrawerForFood(null)}
-                  className="btn-accent inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>
-                    Local Pola Prices{overrideCount > 0 ? ` (${overrideCount})` : ''}
-                  </span>
-                </button>
-                <a
-                  href={GITHUB_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line-strong)] bg-black/80 px-4 py-2.5 font-mono text-xs text-[var(--fg-muted)] hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] transition whitespace-nowrap"
-                >
-                  <Github className="h-3.5 w-3.5" />
-                  <span>GitHub</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                </a>
-              </div>
-            </div>
-
-            {/* 3-Column Portfolio-Style Analytical Specs Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-dashed border-[var(--line)]">
-              <div>
-                <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--fg-subtle)]">
-                  STANDARD
-                </div>
-                <div className="font-mono text-xs text-[var(--fg)] mt-1">
-                  SL MoH · South Asian BMI 18.5–22.9
-                </div>
-              </div>
-              <div>
-                <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--fg-subtle)]">
-                  SOLVER ENGINE
-                </div>
-                <div className="font-mono text-xs text-[var(--fg)] mt-1">
-                  HiGHS WASM · MILP + Goal Programming
-                </div>
-              </div>
-              <div>
-                <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--fg-subtle)]">
-                  INDICATOR THEME
-                </div>
-                <div className="font-mono text-xs text-[var(--fg)] mt-1 flex items-center gap-2">
-                  <span>Press</span>
-                  <kbd className="kbd-cap">P</kbd>
-                  <span className="text-[var(--accent-text)]">
-                    {INDICATOR_META[indicator].symbol} · {INDICATOR_META[indicator].name}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Interactive Controls + Daily Cost KPI Strip */}
-            <ControlBar settings={settings} onChange={setSettings} />
-
-            <HeroCostStrip
-              result={result}
-              profile={profile}
-              settings={settings}
-              isSolving={isSolving}
-              onOpenPolaForFood={(foodId) => openDrawerForFood(foodId)}
-            />
-          </div>
-        </LabFrame>
-
-        {result && result.status !== 'error' && (
-          <>
-            {/* FRAME 02: BIOAVAILABILITY ASSAY */}
-            <LabFrame
-              id="nutrients"
-              frameNumber="02"
-              label="Bioavailability Assay"
-              metaRight="PDCAAS · 12:1 β-Carotene · Hallberg Fe"
+            {/* Right Column (~42%): Absorbed Assay, Cost KPIs & Biochemistry Notes */}
+            <aside
+              aria-label="Bioavailability Assay and Cost Summary"
+              className="lg:col-span-5"
             >
               <NutrientBarsCard
                 result={result}
                 profile={profile}
                 settings={settings}
+                horizonDays={horizonDays}
+                isSolving={isSolving}
+                onOpenPolaForFood={(foodId) => openDrawerForFood(foodId)}
               />
-            </LabFrame>
-
-            {/* FRAME 03: MEAL PROTOCOL */}
-            {splitPlan && (
-              <LabFrame
-                id="meals"
-                frameNumber="03"
-                label="Meal Protocol"
-                metaRight="Vit C + Fe · Dairy Separation · ≥5g Micelle Fat"
-              >
-                <MealPlanGrid split={splitPlan} />
-              </LabFrame>
-            )}
-
-            {/* FRAME 04: GROCERY LEDGER */}
-            <LabFrame
-              id="ledger"
-              frameNumber="04"
-              label="Colombo Grocery Ledger"
-              metaRight={`${pricesJson.location} · ${pricesJson.generated_at.slice(0, 10)}`}
-            >
-              <DailyBasketTable
-                items={result.items}
-                totalCostLkr={result.totalCostLkr}
-                settings={settings}
-                onEditPrice={(foodId) => openDrawerForFood(foodId)}
-              />
-            </LabFrame>
-          </>
+            </aside>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-7 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-3 animate-pulse">
+              <div className="h-4 w-40 rounded bg-[var(--surface-soft)]" />
+              <div className="h-20 rounded bg-[var(--surface-soft)]" />
+              <div className="h-20 rounded bg-[var(--surface-soft)]" />
+            </div>
+            <div className="lg:col-span-5 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-3 animate-pulse">
+              <div className="h-12 rounded bg-[var(--surface-soft)]" />
+              <div className="h-32 rounded bg-[var(--surface-soft)]" />
+            </div>
+          </div>
         )}
 
-        {/* Minimalist Footer with GitHub Link */}
-        <footer className="px-2 pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-[var(--fg-subtle)]">
-          <div>
-            NUTRO LK · Experimental / In Progress · Retinol ≤3,000 mcg UL ·
-            Client-side HiGHS WASM.
-          </div>
+        <footer className="pt-2 border-t border-[var(--line)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-[var(--subtle)]">
+          <span>
+            NUTRO LK · SL MoH South Asian BMI 21.0 · {foodsJson.foods.length} SL Foods · HiGHS WASM
+          </span>
           <a
             href={GITHUB_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-[var(--fg-muted)] hover:text-[var(--accent-text)] transition"
+            className="inline-flex items-center gap-1.5 text-[var(--muted)] hover:text-[var(--bio-green)] transition whitespace-nowrap"
           >
-            <Github className="h-3 w-3" />
-            <span>github.com/thebillybats1-glitch/NUTRO</span>
+            <Github className="h-3.5 w-3.5" />
+            <span>thebillybats1-glitch/NUTRO</span>
             <ArrowUpRight className="h-3 w-3" />
           </a>
         </footer>
       </main>
-
-      <FloatingDock
-        activeSection={activeSection}
-        indicator={indicator}
-        overrideCount={overrideCount}
-        onCycleIndicator={cycleIndicator}
-        onOpenPola={() => openDrawerForFood(null)}
-      />
 
       <PolaOverrideDrawer
         isOpen={drawerOpen}
