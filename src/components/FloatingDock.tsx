@@ -1,4 +1,4 @@
-import { ArrowUpRight, FlaskConical, SlidersHorizontal } from 'lucide-react';
+import { ArrowUpRight, FlaskConical, Github, SlidersHorizontal } from 'lucide-react';
 
 export type IndicatorId = 'copper' | 'sodium' | 'phenol';
 
@@ -11,7 +11,7 @@ export const INDICATOR_META: Record<
   phenol: { symbol: 'Ph', name: 'Phenolphthalein' },
 };
 
-export const PORTFOLIO_URL = 'https://portfolio.thebillybats1.workers.dev/';
+export const GITHUB_URL = 'https://github.com/thebillybats1-glitch/NUTRO';
 
 interface FloatingDockProps {
   activeSection: string;
@@ -99,15 +99,16 @@ export function FloatingDock({
           <span>{ind.symbol}</span>
         </button>
 
-        {/* Portfolio Link */}
+        {/* GitHub Repository Link */}
         <a
-          href={PORTFOLIO_URL}
+          href={GITHUB_URL}
           target="_blank"
           rel="noreferrer"
-          title="Visit Bilton U Portfolio"
-          className="hidden md:inline-flex items-center gap-1 rounded-full border border-[var(--line)] bg-black/70 px-2.5 py-1.5 font-mono text-[11px] text-[var(--fg-muted)] hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] transition whitespace-nowrap"
+          title="View NUTRO on GitHub"
+          className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-black/70 px-2.5 py-1.5 font-mono text-[11px] text-[var(--fg-muted)] hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] transition whitespace-nowrap"
         >
-          <span>Portfolio</span>
+          <Github className="h-3 w-3" />
+          <span>GitHub</span>
           <ArrowUpRight className="h-3 w-3" />
         </a>
       </div>

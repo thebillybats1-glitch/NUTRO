@@ -46,12 +46,12 @@ export function ControlBar({ settings, onChange }: ControlBarProps) {
                 {
                   id: 'lk_male_avg',
                   label: 'SL Male',
-                  meta: '2100–2300 kcal · 1.4mg Fe',
+                  meta: '2100–2300 · 1.4mg Fe',
                 },
                 {
                   id: 'lk_female_avg',
                   label: 'SL Female',
-                  meta: '1750–1950 kcal · 2.9mg Fe',
+                  meta: '1750–1950 · 2.9mg Fe',
                 },
               ] as Array<{ id: ProfileId; label: string; meta: string }>
             ).map((opt) => {
@@ -113,7 +113,7 @@ export function ControlBar({ settings, onChange }: ControlBarProps) {
           <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-black p-1 border border-[var(--line)]">
             {(
               [
-                { id: 'non_veg', label: 'Non-Veg', meta: 'Fish · Meat · Egg' },
+                { id: 'non_veg', label: 'Non-Veg', meta: 'Fish · Meat' },
                 { id: 'egg_veg', label: 'Egg-Veg', meta: 'Lacto-Ovo' },
                 { id: 'strict_veg', label: 'Strict Veg', meta: 'Plant + B12' },
               ] as Array<{ id: DietMode; label: string; meta: string }>
@@ -280,7 +280,7 @@ export function ControlBar({ settings, onChange }: ControlBarProps) {
                 key={r.id}
                 type="button"
                 onClick={() => update('retailer', r.id)}
-                className={`rounded-full px-2.5 py-1 font-mono text-[11px] font-medium transition cursor-pointer ${
+                className={`rounded-full px-3 py-1 font-mono text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
                   settings.retailer === r.id
                     ? 'btn-accent font-semibold'
                     : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'

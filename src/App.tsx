@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, SlidersHorizontal, WifiOff } from 'lucide-react';
+import { ArrowUpRight, FlaskConical, Github, SlidersHorizontal } from 'lucide-react';
 import foodsJson from './data_bridge/foods';
 import profilesJson from './data_bridge/profiles';
 import pricesJson from './data_bridge/prices';
@@ -24,8 +24,8 @@ import {
 import { LabFrame } from './components/LabFrame';
 import {
   FloatingDock,
+  GITHUB_URL,
   INDICATOR_META,
-  PORTFOLIO_URL,
   type IndicatorId,
 } from './components/FloatingDock';
 import { ControlBar } from './components/ControlBar';
@@ -248,12 +248,12 @@ export function App() {
           label="Analytical Bench"
           metaRight={
             <a
-              href={PORTFOLIO_URL}
+              href={GITHUB_URL}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 hover:text-[var(--accent-text)] transition"
             >
-              <span>Bilton U · Chemistry × Engineering</span>
+              <span>thebillybats1-glitch / NUTRO</span>
               <ArrowUpRight className="h-3 w-3" />
             </a>
           }
@@ -277,9 +277,9 @@ export function App() {
               </div>
 
               <div className="inline-flex items-center gap-2 rounded-full border border-[var(--line)] bg-black/80 px-3.5 py-1 font-mono text-[11px] text-[var(--fg-muted)] tabular-nums">
-                <WifiOff className="h-3 w-3 text-[var(--accent-text)]" />
+                <FlaskConical className="h-3 w-3 text-[var(--accent-text)]" />
                 <span>
-                  Offline-First · {foodsJson.foods.length} SL Foods · Colombo, LK ·{' '}
+                  Experimental · In Progress · {foodsJson.foods.length} SL Foods · Colombo, LK ·{' '}
                   <strong className="text-[var(--fg)]">{colomboTime}</strong>
                 </span>
               </div>
@@ -297,8 +297,8 @@ export function App() {
                 <p className="text-sm sm:text-base text-[var(--fg-muted)] leading-relaxed">
                   Client-side Mixed-Integer Linear Program optimizing minimum-cost
                   Sri Lankan daily meals in <span className="font-mono text-[var(--fg)]">LKR</span>{' '}
-                  — modeling PDCAAS protein, phytate &amp; oxalate losses, tea tannins,
-                  12:1 β-carotene RAE, and Hallberg Vitamin C iron synergy.
+                  — modeling PDCAAS protein, phytate &amp; oxalate losses, tea
+                  tannins, 12:1 β-carotene RAE, and Hallberg Vitamin C iron synergy.
                 </p>
               </div>
 
@@ -306,7 +306,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => openDrawerForFood(null)}
-                  className="btn-accent inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition cursor-pointer"
+                  className="btn-accent inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition cursor-pointer whitespace-nowrap"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
                   <span>
@@ -314,12 +314,13 @@ export function App() {
                   </span>
                 </button>
                 <a
-                  href={PORTFOLIO_URL}
+                  href={GITHUB_URL}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line-strong)] bg-black/80 px-4 py-2.5 font-mono text-xs text-[var(--fg-muted)] hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] transition"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--line-strong)] bg-black/80 px-4 py-2.5 font-mono text-xs text-[var(--fg-muted)] hover:border-[var(--accent-border)] hover:text-[var(--accent-text)] transition whitespace-nowrap"
                 >
-                  <span>thebillybats1 Portfolio</span>
+                  <Github className="h-3.5 w-3.5" />
+                  <span>GitHub</span>
                   <ArrowUpRight className="h-3.5 w-3.5" />
                 </a>
               </div>
@@ -415,19 +416,20 @@ export function App() {
           </>
         )}
 
-        {/* Minimalist Footer with Portfolio Link */}
+        {/* Minimalist Footer with GitHub Link */}
         <footer className="px-2 pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-[var(--fg-subtle)]">
           <div>
-            NUTRO LK · Offline-First Bioavailability LP · Retinol ≤3,000 mcg UL ·
-            Zero backend required.
+            NUTRO LK · Experimental / In Progress · Retinol ≤3,000 mcg UL ·
+            Client-side HiGHS WASM.
           </div>
           <a
-            href={PORTFOLIO_URL}
+            href={GITHUB_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[var(--fg-muted)] hover:text-[var(--accent-text)] transition"
+            className="inline-flex items-center gap-1.5 text-[var(--fg-muted)] hover:text-[var(--accent-text)] transition"
           >
-            <span>portfolio.thebillybats1.workers.dev</span>
+            <Github className="h-3 w-3" />
+            <span>github.com/thebillybats1-glitch/NUTRO</span>
             <ArrowUpRight className="h-3 w-3" />
           </a>
         </footer>
