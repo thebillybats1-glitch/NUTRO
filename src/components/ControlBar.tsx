@@ -27,7 +27,6 @@ interface SegmentOption<T extends string | number> {
   id: T;
   label: string;
   title?: string;
-  activeAccent?: string;
 }
 
 function SegmentedTablist<T extends string | number>({
@@ -86,10 +85,10 @@ function SegmentedTablist<T extends string | number>({
             tabIndex={active ? 0 : -1}
             onClick={() => onSelect(opt.id)}
             onKeyDown={(e) => handleKeyDown(e, idx)}
-            className={`cursor-pointer rounded-md px-2 py-1 text-xs font-medium leading-4 transition whitespace-nowrap ${
+            className={`h-7 cursor-pointer rounded-[6px] px-2.5 text-xs leading-4 transition-colors duration-150 whitespace-nowrap ${
               active
-                ? `seg-btn-active font-semibold ${opt.activeAccent ?? ''}`
-                : 'border border-transparent text-[var(--muted)] hover:text-[var(--fg)]'
+                ? 'seg-btn-active font-medium'
+                : 'border border-transparent font-normal text-[var(--muted)] hover:text-[var(--fg)]'
             }`}
           >
             {opt.label}
@@ -154,146 +153,151 @@ export function ControlBar({
   return (
     <section
       aria-label="Optimization Controls"
-      className="rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 sm:px-3.5 sm:py-2.5"
+      className="rounded-xl border border-[var(--line)] bg-[var(--surface)] p-4"
     >
-      {/* Primary Inline Controls */}
-      <div className="flex flex-wrap items-end justify-between gap-x-2.5 gap-y-2.5">
-        {/* 1. Profile */}
-        <div className="min-w-0">
-          <div
-            title="SL MoH BMI 21.0"
-            className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]"
-          >
-            Profile
+      {/* Primary Single-Row Inline Controls (fits on one row at 1280px) */}
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+          {/* 1. Profile */}
+          <div className="min-w-0">
+            <div
+              title="SL MoH BMI 21.0"
+              className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]"
+            >
+              Profile
+            </div>
+            <SegmentedTablist<ProfileId>
+              ariaLabel="Demographic Profile (SL MoH BMI 21.0)"
+              value={settings.profileId}
+              onSelect={(id) => update('profileId', id)}
+              options={[
+                {
+                  id: 'lk_male_avg',
+                  label: 'Male',
+                  title: 'SL MoH BMI 21.0 — Male (2,100–2,300 kcal · 1.4 mg Fe)',
+                },
+                {
+                  id: 'lk_female_avg',
+                  label: 'Female',
+                  title: 'SL MoH BMI 21.0 — Female (1,750–1,950 kcal · 2.9 mg Fe)',
+                },
+              ]}
+            />
           </div>
-          <SegmentedTablist<ProfileId>
-            ariaLabel="Demographic Profile (SL MoH BMI 21.0)"
-            value={settings.profileId}
-            onSelect={(id) => update('profileId', id)}
-            options={[
-              {
-                id: 'lk_male_avg',
-                label: 'Male',
-                title: 'SL MoH BMI 21.0 — Male (2100–2300 kcal · 1.4 mg Fe)',
-              },
-              {
-                id: 'lk_female_avg',
-                label: 'Female',
-                title: 'SL MoH BMI 21.0 — Female (1750–1950 kcal · 2.9 mg Fe)',
-              },
-            ]}
-          />
-        </div>
 
-        {/* 2. Diet */}
-        <div className="min-w-0">
-          <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
-            Diet
+          {/* 2. Diet */}
+          <div className="min-w-0">
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
+              Diet
+            </div>
+            <SegmentedTablist<DietMode>
+              ariaLabel="Diet Regime"
+              value={settings.dietMode}
+              onSelect={(id) =>
+                onChange({
+                  ...settings,
+                  dietMode: id,
+                  plateMode: id === 'non_veg' ? 'realistic' : settings.plateMode,
+                })
+              }
+              options={[
+                {
+                  id: 'non_veg',
+                  label: 'Realistic SL',
+                  title:
+                    'Realistic Sri Lankan omnivore basket (Fish · Meat · Rice & Dhal)',
+                },
+                {
+                  id: 'strict_veg',
+                  label: 'Vegetarian',
+                  title: 'Plant-based vegetarian basket (with B12 support)',
+                },
+                {
+                  id: 'egg_veg',
+                  label: 'Egg-Veg',
+                  title: 'Lacto-ovo vegetarian basket',
+                },
+              ]}
+            />
           </div>
-          <SegmentedTablist<DietMode>
-            ariaLabel="Diet Regime"
-            value={settings.dietMode}
-            onSelect={(id) =>
-              onChange({
-                ...settings,
-                dietMode: id,
-                plateMode: id === 'non_veg' ? 'realistic' : settings.plateMode,
-              })
-            }
-            options={[
-              {
-                id: 'non_veg',
-                label: 'Realistic SL',
-                title:
-                  'Realistic Sri Lankan omnivore basket (Fish · Meat · Rice & Dhal)',
-              },
-              {
-                id: 'strict_veg',
-                label: 'Vegetarian',
-                title: 'Plant-based vegetarian basket (with B12 support)',
-              },
-              {
-                id: 'egg_veg',
-                label: 'Egg-Veg',
-                title: 'Lacto-ovo vegetarian basket',
-              },
-            ]}
-          />
-        </div>
 
-        {/* 3. Iron Bio-Model */}
-        <div className="min-w-0">
-          <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
-            Iron Bio-Model
+          {/* 3. Iron model */}
+          <div className="min-w-0">
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
+              Iron model
+            </div>
+            <SegmentedTablist<IronBioPreset>
+              ariaLabel="Iron Bioavailability Model"
+              value={activeIronPreset}
+              onSelect={applyIronPreset}
+              options={[
+                {
+                  id: 'standard',
+                  label: 'Standard',
+                  title:
+                    'Baseline phytate and non-heme absorption without mealtime tea',
+                },
+                {
+                  id: 'soaked',
+                  label: 'Soaked ↑Fe',
+                  title:
+                    'Overnight soaked or sprouted pulses reduce phytate inhibition',
+                },
+                {
+                  id: 'tea',
+                  label: 'Tea 0.55×',
+                  title:
+                    'Ceylon tea or coffee polyphenols cut non-heme iron absorption to 0.55×',
+                },
+              ]}
+            />
           </div>
-          <SegmentedTablist<IronBioPreset>
-            ariaLabel="Iron Bioavailability Model"
-            value={activeIronPreset}
-            onSelect={applyIronPreset}
-            options={[
-              {
-                id: 'standard',
-                label: 'Standard',
-                title:
-                  'Baseline phytate and non-heme absorption without mealtime tea',
-              },
-              {
-                id: 'soaked',
-                label: 'Soaked ↑Fe',
-                title:
-                  'Overnight soaked / sprouted pulses reduce phytate inhibition',
-                activeAccent: 'text-[var(--bio-green)]',
-              },
-              {
-                id: 'tea',
-                label: 'Tea 0.55×',
-                title:
-                  'Ceylon tea / coffee polyphenols cut non-heme iron absorption to 0.55×',
-                activeAccent: 'text-[var(--bio-amber)]',
-              },
-            ]}
-          />
-        </div>
 
-        {/* 4. Horizon */}
-        <div className="min-w-0">
-          <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
-            Horizon
+          {/* 4. Horizon */}
+          <div className="min-w-0">
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
+              Horizon
+            </div>
+            <SegmentedTablist<HorizonDays>
+              ariaLabel="Planning Horizon"
+              value={horizonDays}
+              onSelect={onHorizonChange}
+              options={[
+                { id: 1, label: 'Daily' },
+                { id: 7, label: 'Weekly' },
+              ]}
+            />
           </div>
-          <SegmentedTablist<HorizonDays>
-            ariaLabel="Planning Horizon"
-            value={horizonDays}
-            onSelect={onHorizonChange}
-            options={[
-              { id: 1, label: 'Daily (1d)' },
-              { id: 7, label: 'Weekly (7d)' },
-            ]}
-          />
         </div>
 
         {/* 5. Right-Aligned Actions */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setOptionsOpen((prev) => !prev)}
             aria-expanded={optionsOpen}
             aria-controls="control-bar-advanced-options"
-            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition whitespace-nowrap ${
+            className={`inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors duration-150 active:scale-[0.98] whitespace-nowrap ${
               optionsOpen || activeAdvancedCount > 0
                 ? 'border-[var(--line-strong)] bg-[var(--surface-soft)] text-[var(--fg)]'
                 : 'border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--fg)]'
             }`}
           >
-            <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            <SlidersHorizontal
+              aria-hidden="true"
+              strokeWidth={1.5}
+              className="h-4 w-4 shrink-0 text-[var(--muted)]"
+            />
             <span>Options</span>
             {activeAdvancedCount > 0 && (
-              <span className="pill-bio-indigo inline-flex items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none tabular-nums">
+              <span className="font-mono text-xs font-medium text-[var(--fg)] tabular-nums">
                 {activeAdvancedCount}
               </span>
             )}
             <ChevronDown
               aria-hidden="true"
-              className={`h-3 w-3 shrink-0 transition-transform ${
+              strokeWidth={1.5}
+              className={`h-4 w-4 shrink-0 text-[var(--muted)] transition-transform duration-150 ${
                 optionsOpen ? 'rotate-180' : ''
               }`}
             />
@@ -303,13 +307,14 @@ export function ControlBar({
             type="button"
             onClick={onReOptimize}
             disabled={isSolving}
-            className="btn-bio-primary inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap disabled:cursor-wait disabled:opacity-65"
+            className="btn-bio-primary inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg px-3.5 text-xs font-medium whitespace-nowrap disabled:cursor-wait disabled:opacity-65"
           >
             <RefreshCw
               aria-hidden="true"
-              className={`h-3.5 w-3.5 shrink-0 ${isSolving ? 'animate-spin' : ''}`}
+              strokeWidth={1.5}
+              className={`h-4 w-4 shrink-0 ${isSolving ? 'animate-spin' : ''}`}
             />
-            <span>Re-Optimize</span>
+            <span>Re-optimize</span>
           </button>
         </div>
       </div>
@@ -318,11 +323,11 @@ export function ControlBar({
       {optionsOpen && (
         <div
           id="control-bar-advanced-options"
-          className="mt-2.5 flex flex-wrap items-end gap-x-4 gap-y-2.5 border-t border-[var(--line)] pt-2.5"
+          className="mt-4 flex flex-wrap items-end gap-x-4 gap-y-3 border-t border-[var(--line)] pt-4"
         >
           {/* Retailer */}
           <div className="min-w-0">
-            <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
               Retailer
             </div>
             <SegmentedTablist<RetailerSelection>
@@ -338,10 +343,10 @@ export function ControlBar({
             />
           </div>
 
-          {/* Greens Prep */}
+          {/* Greens prep */}
           <div className="min-w-0">
-            <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
-              Greens Prep
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
+              Greens prep
             </div>
             <SegmentedTablist<GreensPrepMode>
               ariaLabel="Leafy Greens Preparation"
@@ -362,9 +367,9 @@ export function ControlBar({
             />
           </div>
 
-          {/* Plate Mode */}
+          {/* Plate mode */}
           <div className="min-w-0">
-            <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
               Plate
             </div>
             <SegmentedTablist<PlateMode>
@@ -390,27 +395,27 @@ export function ControlBar({
 
           {/* Dairy in Veg */}
           <div className="min-w-0">
-            <div className="mb-1 font-mono text-[10px] font-medium uppercase leading-none tracking-wider text-[var(--subtle)]">
-              Dairy in Veg
+            <div className="mb-1 text-xs font-normal leading-4 text-[var(--muted)]">
+              Dairy in veg
             </div>
             <button
               type="button"
               aria-pressed={settings.includeDairyInStrictVeg}
-              title="Include milk/curd when Vegetarian diet is selected"
+              title="Include milk or curd when Vegetarian diet is selected"
               onClick={() =>
                 update(
                   'includeDairyInStrictVeg',
                   !settings.includeDairyInStrictVeg
                 )
               }
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium leading-4 transition whitespace-nowrap ${
+              className={`inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors duration-150 whitespace-nowrap ${
                 settings.includeDairyInStrictVeg
-                  ? 'pill-bio-green font-semibold'
+                  ? 'border-[var(--bio-green-border)] bg-[var(--bio-green-soft)] text-[var(--bio-green)]'
                   : 'border-[var(--line)] bg-[var(--surface-soft)] text-[var(--muted)] hover:text-[var(--fg)]'
               }`}
             >
               <span>
-                {settings.includeDairyInStrictVeg ? 'Included' : 'Plant-Only'}
+                {settings.includeDairyInStrictVeg ? 'Included' : 'Plant-only'}
               </span>
             </button>
           </div>

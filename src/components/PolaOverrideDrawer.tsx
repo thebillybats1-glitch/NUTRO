@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RotateCcw, Search, Store, X } from 'lucide-react';
+import { RotateCcw, Search, X } from 'lucide-react';
 import type {
   FoodItem,
   PricesDataset,
@@ -39,13 +39,17 @@ type FilterTab =
 const TABS: Array<{ id: FilterTab; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'grain_staple', label: 'Grains' },
-  { id: 'pulse_legume', label: 'Pulses & Soy' },
+  { id: 'pulse_legume', label: 'Pulses & soy' },
   { id: 'leafy_green', label: 'Greens / Pala' },
   { id: 'vegetable', label: 'Vegetables' },
-  { id: 'protein_animal', label: 'Fish, Eggs & Dairy' },
-  { id: 'fat_coconut', label: 'Pol & Oils' },
+  { id: 'protein_animal', label: 'Fish, eggs & dairy' },
+  { id: 'fat_coconut', label: 'Pol & oils' },
   { id: 'overridden', label: 'Overrides' },
 ];
+
+function formatLkr(amount: number): string {
+  return Math.round(amount).toLocaleString('en-US');
+}
 
 export function PolaOverrideDrawer({
   isOpen,
@@ -164,7 +168,7 @@ export function PolaOverrideDrawer({
     if (!isValidOverridePrice(parsed)) {
       setInvalidMap((prev) => ({
         ...prev,
-        [food.id]: `Enter Rs. ${MIN_OVERRIDE_PRICE_LKR}–${MAX_OVERRIDE_PRICE_LKR.toLocaleString()}`,
+        [food.id]: `Enter Rs. ${MIN_OVERRIDE_PRICE_LKR}–${MAX_OVERRIDE_PRICE_LKR.toLocaleString('en-US')}`,
       }));
       return;
     }
@@ -207,7 +211,7 @@ export function PolaOverrideDrawer({
   return (
     <div
       id="pola-override-drawer"
-      className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex justify-end bg-black/40"
       role="dialog"
       aria-modal="true"
       aria-labelledby="pola-drawer-title"
@@ -215,22 +219,18 @@ export function PolaOverrideDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl bg-[var(--surface)] text-[var(--fg)] border-l border-[var(--line)] shadow-2xl h-full flex flex-col">
+      <div className="drawer-surface w-full max-w-xl bg-[var(--surface)] text-[var(--fg)] border-l border-[var(--line)] h-full flex flex-col">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[var(--line)] flex items-start justify-between gap-3">
+        <div className="px-6 py-4 border-b border-[var(--line)] flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--subtle)]">
-              <Store aria-hidden="true" className="h-3 w-3 text-[var(--bio-green)] shrink-0" />
-              <span>LOCAL POLA CALIBRATION</span>
-            </div>
             <h2
               id="pola-drawer-title"
-              className="font-display text-lg font-bold text-[var(--fg)] mt-1 leading-tight text-balance"
+              className="font-display text-lg font-medium text-[var(--fg)] leading-6 text-balance"
             >
-              Pola &amp; Custom Price Overrides
+              Pola &amp; custom price overrides
             </h2>
-            <p className="text-xs text-[var(--muted)] mt-0.5 leading-snug text-balance">
-              Override any quote locally; solver recalculates instantly in LKR/100g edible.
+            <p className="text-xs text-[var(--muted)] mt-1 leading-5 text-balance">
+              Override any quote locally — solver recalculates in LKR/100g edible
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -238,9 +238,13 @@ export function PolaOverrideDrawer({
               <button
                 type="button"
                 onClick={handleResetAll}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--bio-crimson-border)] bg-[var(--bio-crimson-soft)] px-2.5 py-1.5 font-mono text-[11px] font-medium tabular-nums text-[var(--bio-crimson)] hover:opacity-90 transition cursor-pointer whitespace-nowrap"
+                className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--bio-crimson-border)] bg-[var(--bio-crimson-soft)] px-3 font-mono text-xs font-medium tabular-nums text-[var(--bio-crimson)] hover:opacity-90 transition-opacity duration-150 cursor-pointer whitespace-nowrap"
               >
-                <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                <RotateCcw
+                  aria-hidden="true"
+                  strokeWidth={1.5}
+                  className="h-4 w-4"
+                />
                 Reset ({overrideCount})
               </button>
             )}
@@ -248,22 +252,23 @@ export function PolaOverrideDrawer({
               type="button"
               onClick={onClose}
               aria-label="Close Pola price overrides drawer"
-              className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-1.5 text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--fg)] transition cursor-pointer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--line-strong)] hover:text-[var(--fg)] transition-colors duration-150 cursor-pointer"
             >
-              <X aria-hidden="true" className="h-4 w-4" />
+              <X aria-hidden="true" strokeWidth={1.5} className="h-4 w-4" />
             </button>
           </div>
         </div>
 
         {/* Search & Category Filter Bar */}
-        <div className="p-4 border-b border-[var(--line)] bg-[var(--surface-soft)] space-y-2.5">
+        <div className="px-6 py-4 border-b border-[var(--line)] bg-[var(--surface-soft)] space-y-3">
           <div className="relative">
             <label htmlFor="pola-search-input" className="sr-only">
               Search Sri Lankan foods by local or English name
             </label>
             <Search
               aria-hidden="true"
-              className="h-3.5 w-3.5 text-[var(--subtle)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              strokeWidth={1.5}
+              className="h-4 w-4 text-[var(--muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
             />
             <input
               ref={searchInputRef}
@@ -271,17 +276,17 @@ export function PolaOverrideDrawer({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search local name or item (e.g. Gotukola, Parippu, Pol, Lanka Soy, B12)..."
-              className="w-full rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] pl-9 pr-8 py-2 text-xs text-[var(--fg)] placeholder:text-[var(--subtle)] focus:outline-none focus:border-[var(--bio-green)] transition"
+              placeholder="Search foods"
+              className="w-full h-9 rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] pl-9 pr-9 text-xs text-[var(--fg)] placeholder:text-[var(--subtle)] focus:outline-none focus:border-[var(--bio-green)] transition-colors duration-150"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Clear food search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--subtle)] hover:text-[var(--fg)] transition cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-[var(--muted)] hover:text-[var(--fg)] transition-colors duration-150 cursor-pointer"
               >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
+                <X aria-hidden="true" strokeWidth={1.5} className="h-4 w-4" />
               </button>
             )}
           </div>
@@ -309,9 +314,9 @@ export function PolaOverrideDrawer({
                   tabIndex={isActive ? 0 : -1}
                   onClick={() => setTab(t.id)}
                   onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                  className={`whitespace-nowrap rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium tabular-nums transition cursor-pointer ${
+                  className={`h-7 whitespace-nowrap rounded-[6px] border px-2.5 text-xs tabular-nums transition-colors duration-150 cursor-pointer ${
                     isActive
-                      ? 'bg-[var(--bio-green)] text-[var(--on-green)] border-[var(--bio-green)] font-semibold'
+                      ? 'bg-[var(--bio-green)] text-[var(--on-green)] border-[var(--bio-green)] font-medium'
                       : 'bg-[var(--surface)] text-[var(--muted)] border-[var(--line)] hover:border-[var(--line-strong)] hover:text-[var(--fg)]'
                   }`}
                 >
@@ -326,12 +331,12 @@ export function PolaOverrideDrawer({
         <div
           role="tabpanel"
           aria-label="Filtered Sri Lankan food prices"
-          className="flex-1 overflow-y-auto divide-y divide-[var(--line)] px-4"
+          className="flex-1 overflow-y-auto divide-y divide-[var(--line)] px-6"
         >
           {filteredFoods.length === 0 ? (
-            <div className="py-12 text-center space-y-2">
+            <div className="py-12 text-center space-y-3">
               <p className="text-xs text-[var(--muted)]">
-                No food items match your current filter.
+                No food items match your current filter
               </p>
               {(query || tab !== 'all') && (
                 <button
@@ -340,7 +345,7 @@ export function PolaOverrideDrawer({
                     setQuery('');
                     setTab('all');
                   }}
-                  className="inline-flex items-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[11px] font-medium text-[var(--fg)] hover:bg-[var(--surface-soft)] transition cursor-pointer"
+                  className="inline-flex h-8 items-center rounded-lg border border-[var(--line-strong)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--fg)] hover:bg-[var(--surface-soft)] transition-colors duration-150 cursor-pointer"
                 >
                   Show all items
                 </button>
@@ -378,11 +383,11 @@ export function PolaOverrideDrawer({
               return (
                 <div
                   key={food.id}
-                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-display text-sm font-semibold text-[var(--fg)]">
+                    <div className="flex items-baseline gap-2 flex-wrap">
+                      <span className="font-display text-sm font-medium text-[var(--fg)]">
                         {food.local_name}
                       </span>
                       {food.name !== food.local_name && (
@@ -391,42 +396,44 @@ export function PolaOverrideDrawer({
                         </span>
                       )}
                       {hasDirectOverride && (
-                        <span className="pill-bio-green rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold tracking-wide">
-                          POLA
+                        <span className="font-mono text-[11px] font-medium text-[var(--bio-green)]">
+                          · Pola override
                         </span>
                       )}
                       {isDerivedOverride && (
-                        <span className="pill-bio-green rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold tracking-wide">
-                          SYNCED FROM POL
+                        <span className="font-mono text-[11px] font-medium text-[var(--bio-green)]">
+                          · Synced from Pol
                         </span>
                       )}
                     </div>
 
                     {entry && (
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[10px] text-[var(--subtle)] tabular-nums">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-[var(--subtle)] tabular-nums">
                         <span>Unit: {food.purchase_unit_label}</span>
                         {entry.quotes.cargills && (
                           <span>
-                            · CRG Rs. {entry.quotes.cargills.raw_price_lkr}
+                            · Cargills Rs.{' '}
+                            {formatLkr(entry.quotes.cargills.raw_price_lkr)}
                           </span>
                         )}
                         {entry.quotes.keells && (
                           <span>
-                            · KLS Rs. {entry.quotes.keells.raw_price_lkr}
+                            · Keells Rs.{' '}
+                            {formatLkr(entry.quotes.keells.raw_price_lkr)}
                           </span>
                         )}
                         {entry.quotes.arpico && (
                           <span>
-                            · ARP Rs. {entry.quotes.arpico.raw_price_lkr}
+                            · Arpico Rs.{' '}
+                            {formatLkr(entry.quotes.arpico.raw_price_lkr)}
                           </span>
                         )}
                       </div>
                     )}
 
                     {food.id === 'pol_grated_fresh' && (
-                      <p className="font-mono text-[10px] text-[var(--bio-green)]">
-                        Editing coconut nut price automatically updates
-                        fresh-squeezed Pol Kiri (1 nut → 400ml extract).
+                      <p className="font-mono text-[11px] text-[var(--bio-green)]">
+                        Editing coconut price updates fresh Pol Kiri (1 nut = 400 ml)
                       </p>
                     )}
                   </div>
@@ -438,13 +445,13 @@ export function PolaOverrideDrawer({
                         Price in LKR for {food.local_name} ({food.purchase_unit_label})
                       </label>
                       <div
-                        className={`flex items-center rounded-lg border bg-[var(--surface)] px-2.5 py-1.5 transition ${
+                        className={`flex h-8 items-center rounded-lg border bg-[var(--surface)] px-2.5 transition-colors duration-150 ${
                           errorMsg
                             ? 'border-[var(--bio-crimson)]'
                             : 'border-[var(--line-strong)] focus-within:border-[var(--bio-green)]'
                         }`}
                       >
-                        <span className="font-mono text-[11px] text-[var(--subtle)] mr-1.5">
+                        <span className="font-mono text-xs text-[var(--subtle)] mr-1.5">
                           Rs.
                         </span>
                         <input
@@ -480,22 +487,22 @@ export function PolaOverrideDrawer({
                               clearDraft(food.id);
                             }
                           }}
-                          className="w-20 bg-transparent font-mono text-xs font-semibold text-[var(--fg)] text-right focus:outline-none tabular-nums"
+                          className="w-20 bg-transparent font-mono text-xs font-medium text-[var(--fg)] text-right focus:outline-none tabular-nums"
                         />
                       </div>
                       {errorMsg ? (
                         <span
                           id={errorId}
                           role="alert"
-                          className="mt-1 font-mono text-[10px] text-[var(--bio-crimson)]"
+                          className="mt-1 font-mono text-[11px] text-[var(--bio-crimson)]"
                         >
                           {errorMsg}
                         </span>
                       ) : (
-                        <span className="mt-1 font-mono text-[10px] text-[var(--subtle)] tabular-nums">
+                        <span className="mt-1 font-mono text-[11px] text-[var(--subtle)] tabular-nums">
                           {food.is_supplement
-                            ? `Rs. ${previewUnitPrice.toFixed(0)} / tablet`
-                            : `Rs. ${previewPer100g.toFixed(1)} / 100g edible`}
+                            ? `Rs. ${formatLkr(previewUnitPrice)} / tablet`
+                            : `Rs. ${formatLkr(previewPer100g)} / 100g edible`}
                         </span>
                       )}
                     </div>
@@ -506,9 +513,13 @@ export function PolaOverrideDrawer({
                         onClick={() => handleRemoveOverride(food.id)}
                         title="Revert to supermarket price"
                         aria-label={`Revert ${food.name} to supermarket price`}
-                        className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-2 text-[var(--muted)] hover:border-[var(--bio-crimson-border)] hover:bg-[var(--bio-crimson-soft)] hover:text-[var(--bio-crimson)] transition cursor-pointer"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--line)] bg-[var(--surface)] text-[var(--muted)] hover:border-[var(--bio-crimson-border)] hover:bg-[var(--bio-crimson-soft)] hover:text-[var(--bio-crimson)] transition-colors duration-150 cursor-pointer"
                       >
-                        <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+                        <RotateCcw
+                          aria-hidden="true"
+                          strokeWidth={1.5}
+                          className="h-4 w-4"
+                        />
                       </button>
                     )}
                   </div>
@@ -519,7 +530,7 @@ export function PolaOverrideDrawer({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-3.5 border-t border-[var(--line)] bg-[var(--surface-soft)] flex items-center justify-between gap-3 font-mono text-[11px] text-[var(--muted)]">
+        <div className="px-6 py-4 border-t border-[var(--line)] bg-[var(--surface-soft)] flex items-center justify-between gap-3 font-mono text-xs text-[var(--muted)]">
           <span className="truncate tabular-nums">
             Baseline: {pricesDataset.location} ·{' '}
             {new Date(pricesDataset.generated_at).toLocaleDateString()}
@@ -527,7 +538,7 @@ export function PolaOverrideDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg bg-[var(--bio-green)] text-[var(--on-green)] px-4 py-1.5 font-sans text-xs font-semibold hover:opacity-95 transition cursor-pointer shrink-0"
+            className="btn-bio-primary inline-flex h-8 items-center rounded-lg px-4 font-sans text-xs font-medium cursor-pointer shrink-0"
           >
             Done
           </button>

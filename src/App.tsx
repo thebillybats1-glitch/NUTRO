@@ -266,7 +266,7 @@ export function App() {
 
       <main
         id="main-content"
-        className="mx-auto max-w-[1080px] px-4 sm:px-6 pt-3 pb-10 space-y-4"
+        className="mx-auto max-w-[1160px] px-4 sm:px-6 pt-4 pb-12 space-y-4"
       >
         <ControlBar
           settings={settings}
@@ -285,26 +285,28 @@ export function App() {
             <div className="flex items-start gap-2.5 text-xs text-[var(--fg)]">
               <AlertTriangle
                 aria-hidden="true"
+                strokeWidth={1.5}
                 className="h-4 w-4 text-[var(--bio-crimson)] shrink-0 mt-0.5"
               />
               <div>
-                <p className="font-semibold text-[var(--bio-crimson)]">
+                <p className="font-medium text-[var(--bio-crimson)]">
                   Optimization engine encountered an issue
                 </p>
-                <p className="text-[var(--muted)] mt-0.5">{solveError}</p>
+                <p className="text-[var(--muted)] mt-1">{solveError}</p>
               </div>
             </div>
             <button
               type="button"
               onClick={handleReOptimize}
               disabled={isSolving}
-              className="self-start sm:self-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--bio-crimson-border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--bio-crimson)] hover:bg-[var(--bio-crimson)] hover:text-white transition cursor-pointer shrink-0 whitespace-nowrap"
+              className="self-start sm:self-auto inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--bio-crimson-border)] bg-[var(--surface)] px-3 text-xs font-medium text-[var(--bio-crimson)] hover:bg-[var(--bio-crimson)] hover:text-white transition-colors duration-150 cursor-pointer shrink-0 whitespace-nowrap"
             >
               <RefreshCw
                 aria-hidden="true"
-                className={`h-3.5 w-3.5 ${isSolving ? 'animate-spin' : ''}`}
+                strokeWidth={1.5}
+                className={`h-4 w-4 ${isSolving ? 'animate-spin' : ''}`}
               />
-              <span>Retry Solver</span>
+              <span>Retry solver</span>
             </button>
           </div>
         )}
@@ -316,11 +318,11 @@ export function App() {
               aria-label="Meal Plan and Grocery Ledger"
               className="lg:col-span-7 rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden"
             >
-              <div className="px-4 py-2.5 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 py-3 border-b border-[var(--line)] flex flex-wrap items-center justify-between gap-3">
                 <div
                   role="tablist"
                   aria-label="Workbench view"
-                  className="seg-track inline-flex items-center gap-0.5"
+                  className="seg-track inline-flex items-center"
                 >
                   <button
                     ref={mealsTabRef}
@@ -332,10 +334,10 @@ export function App() {
                     tabIndex={leftTab === 'meals' ? 0 : -1}
                     onClick={() => setLeftTab('meals')}
                     onKeyDown={handleWorkbenchTabKeyDown}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                    className={`h-7 rounded-[6px] px-3 text-xs leading-4 transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                       leftTab === 'meals'
-                        ? 'seg-btn-active font-semibold'
-                        : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                        ? 'seg-btn-active font-medium'
+                        : 'border border-transparent font-normal text-[var(--muted)] hover:text-[var(--fg)]'
                     }`}
                   >
                     Meals
@@ -350,23 +352,23 @@ export function App() {
                     tabIndex={leftTab === 'ledger' ? 0 : -1}
                     onClick={() => setLeftTab('ledger')}
                     onKeyDown={handleWorkbenchTabKeyDown}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                    className={`h-7 rounded-[6px] px-3 text-xs leading-4 transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                       leftTab === 'ledger'
-                        ? 'seg-btn-active font-semibold'
-                        : 'text-[var(--muted)] hover:text-[var(--fg)]'
+                        ? 'seg-btn-active font-medium'
+                        : 'border border-transparent font-normal text-[var(--muted)] hover:text-[var(--fg)]'
                     }`}
                   >
-                    Grocery Ledger
-                    <span className="ml-1.5 font-mono text-[10px] tabular-nums text-[var(--subtle)]">
+                    Grocery ledger
+                    <span className="ml-2 font-mono text-xs tabular-nums text-[var(--subtle)]">
                       {result.items.length}
                     </span>
                   </button>
                 </div>
 
-                <span className="font-mono text-[11px] text-[var(--subtle)] whitespace-nowrap">
+                <span className="font-mono text-xs text-[var(--subtle)] whitespace-nowrap">
                   {leftTab === 'meals'
-                    ? '4 Daily Slots · Chronological'
-                    : `${pricesJson.location} · ${horizonDays === 1 ? 'Daily (1d)' : 'Weekly (7d)'}`}
+                    ? '4 daily slots · Chronological'
+                    : `${pricesJson.location} · ${horizonDays === 1 ? 'Daily' : '7-day'}`}
                 </span>
               </div>
 
@@ -454,19 +456,19 @@ export function App() {
           </div>
         ) : null}
 
-        <footer className="pt-2 border-t border-[var(--line)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-[var(--subtle)]">
+        <footer className="pt-4 border-t border-[var(--line)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-xs text-[var(--subtle)]">
           <span>
-            NUTRO LK · SL MoH South Asian BMI 21.0 · {foodsJson.foods.length} SL Foods · HiGHS WASM
+            NUTRO LK · SL MoH BMI 21.0 · {foodsJson.foods.length} SL foods · HiGHS WASM
           </span>
           <a
             href={GITHUB_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-[var(--muted)] hover:text-[var(--bio-green)] transition whitespace-nowrap"
+            className="inline-flex items-center gap-2 text-[var(--muted)] hover:text-[var(--fg)] transition-colors duration-150 whitespace-nowrap"
           >
-            <Github aria-hidden="true" className="h-3.5 w-3.5" />
+            <Github aria-hidden="true" strokeWidth={1.5} className="h-4 w-4" />
             <span>thebillybats1-glitch/NUTRO</span>
-            <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+            <ArrowUpRight aria-hidden="true" strokeWidth={1.5} className="h-4 w-4" />
           </a>
         </footer>
       </main>
