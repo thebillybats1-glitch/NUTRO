@@ -18,24 +18,80 @@ import {
 
 let highsPromise: Promise<Highs> | null = null;
 
+const MAX_SOLVER_PRICE_LKR = 100_000;
+const MIN_SOLVER_PRICE_LKR = 0.01;
+const MAX_SOLVER_DAILY_GRAMS = 10_000;
+const MAX_SOLVER_COEF = 1e7;
+const SOLVER_TIME_LIMIT_SEC = 5;
+
+function sanitizeBounded(
+  value: number,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  if (!Number.isFinite(value)) return fallback;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function sanitizeTargets(
+  t: DemographicProfile['daily_targets_effective']
+): DemographicProfile['daily_targets_effective'] {
+  const kcalMin = sanitizeBounded(t.kcal_min, 1800, 500, 6000);
+  const kcalMax = Math.max(
+    kcalMin,
+    sanitizeBounded(t.kcal_max, Math.max(kcalMin, 2300), kcalMin, 8000)
+  );
+  return {
+    kcal_min: kcalMin,
+    kcal_max: kcalMax,
+    digestible_protein_g: sanitizeBounded(t.digestible_protein_g, 45, 0, 400),
+    min_total_fat_g: sanitizeBounded(t.min_total_fat_g, 35, 0, 300),
+    min_splittable_fat_g: sanitizeBounded(t.min_splittable_fat_g, 15, 0, 150),
+    fiber_g: sanitizeBounded(t.fiber_g, 25, 0, 150),
+    max_sodium_mg: sanitizeBounded(t.max_sodium_mg, 2300, 100, 20_000),
+    absorbed_iron_mg: sanitizeBounded(t.absorbed_iron_mg, 1.4, 0, 50),
+    absorbed_zinc_mg: sanitizeBounded(t.absorbed_zinc_mg, 3.0, 0, 50),
+    absorbed_calcium_mg: sanitizeBounded(t.absorbed_calcium_mg, 300, 0, 3000),
+    vitamin_a_rae_mcg: sanitizeBounded(t.vitamin_a_rae_mcg, 600, 0, 5000),
+    max_retinol_mcg: sanitizeBounded(t.max_retinol_mcg, 3000, 100, 10_000),
+    effective_vitamin_c_mg: sanitizeBounded(
+      t.effective_vitamin_c_mg,
+      45,
+      0,
+      2000
+    ),
+    vitamin_b12_mcg: sanitizeBounded(t.vitamin_b12_mcg, 2.4, 0, 100),
+  };
+}
+
 /**
  * Lazily initialize and memoize the HiGHS WASM solver instance.
+ * Resets cached promise on failure so subsequent attempts can recover.
  * Works both in browser (serving public/highs/highs.wasm) and Node/Vitest.
  */
 export async function getHighsSolver(): Promise<Highs> {
   if (!highsPromise) {
     highsPromise = (async () => {
-      if (typeof window !== 'undefined') {
-        const base =
-          (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) ||
-          '/';
-        const normalizedBase = base.endsWith('/') ? base : `${base}/`;
-        return loadHighs({
-          locateFile: (file: string) =>
-            new URL(`${normalizedBase}highs/${file}`, window.location.href).href,
-        });
+      try {
+        if (typeof window !== 'undefined') {
+          const base =
+            (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) ||
+            '/';
+          const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+          return await loadHighs({
+            locateFile: (file: string) =>
+              new URL(`${normalizedBase}highs/${file}`, window.location.href)
+                .href,
+          });
+        }
+        return await loadHighs();
+      } catch (err) {
+        highsPromise = null;
+        throw err;
       }
-      return loadHighs();
     })();
   }
   return highsPromise;
@@ -54,19 +110,21 @@ interface CandidateVar {
 }
 
 function fmtCoef(n: number): string {
-  if (Math.abs(n) < 1e-10) return '0';
-  return Number(n.toFixed(8)).toString();
+  if (!Number.isFinite(n) || Math.abs(n) < 1e-10) return '0';
+  const clamped = Math.max(-MAX_SOLVER_COEF, Math.min(MAX_SOLVER_COEF, n));
+  return Number(clamped.toFixed(8)).toString();
 }
 
 function buildLinearExpr(terms: Array<[number, string]>): string {
   const parts: string[] = [];
   for (const [coef, name] of terms) {
-    if (Math.abs(coef) < 1e-9) continue;
-    const absStr = fmtCoef(Math.abs(coef));
+    if (!Number.isFinite(coef) || Math.abs(coef) < 1e-9) continue;
+    const clamped = Math.max(-MAX_SOLVER_COEF, Math.min(MAX_SOLVER_COEF, coef));
+    const absStr = fmtCoef(Math.abs(clamped));
     if (parts.length === 0) {
-      parts.push(coef < 0 ? `- ${absStr} ${name}` : `${absStr} ${name}`);
+      parts.push(clamped < 0 ? `- ${absStr} ${name}` : `${absStr} ${name}`);
     } else {
-      parts.push(coef < 0 ? `- ${absStr} ${name}` : `+ ${absStr} ${name}`);
+      parts.push(clamped < 0 ? `- ${absStr} ${name}` : `+ ${absStr} ${name}`);
     }
   }
   return parts.length > 0 ? parts.join(' ') : '0';
@@ -154,7 +212,7 @@ function buildLpProblem(
   const excludedVarNames = options.excludedVarNames ?? new Set<string>();
   const semiContinuousMins = options.semiContinuousMins ?? new Map<string, number>();
   const active = candidates.filter((c) => !excludedVarNames.has(c.varName));
-  const t = profile.daily_targets_effective;
+  const t = sanitizeTargets(profile.daily_targets_effective);
 
   // Goal-programming slack penalties (LKR per unit of shortfall/excess).
   // Scaled so a 100% shortfall on any critical target costs 120,000 LKR (strictly worse than real food).
@@ -398,6 +456,48 @@ function buildLpProblem(
   };
 }
 
+function createEmptyErrorResult(
+  errorMessage: string,
+  solveTimeMs: number
+): DailyOptimizationResult {
+  return {
+    status: 'error',
+    errorMessage,
+    solveTimeMs,
+    totalCostLkr: 0,
+    items: [],
+    ironVitCBonusMg: 0,
+    totals: {
+      kcal: 0,
+      carbs_g: 0,
+      fat_g: 0,
+      saturated_fat_g: 0,
+      splittable_fat_g: 0,
+      fiber_g: 0,
+      sodium_mg: 0,
+      raw_protein_g: 0,
+      digestible_protein_g: 0,
+      raw_iron_mg: 0,
+      absorbed_iron_base_mg: 0,
+      absorbed_iron_total_mg: 0,
+      raw_zinc_mg: 0,
+      absorbed_zinc_mg: 0,
+      raw_calcium_mg: 0,
+      absorbed_calcium_mg: 0,
+      retinol_mcg: 0,
+      beta_carotene_mcg: 0,
+      raw_vit_a_rae_mcg: 0,
+      effective_vit_a_rae_mcg: 0,
+      raw_vit_c_mg: 0,
+      effective_vit_c_mg: 0,
+      raw_b12_mcg: 0,
+      effective_b12_mcg: 0,
+    },
+    deficits: [],
+    usedB12Supplement: false,
+  };
+}
+
 function evaluateSolution(
   highs: Highs,
   built: BuiltModel,
@@ -405,48 +505,25 @@ function evaluateSolution(
   settings: OptimizerSettings,
   solveTimeMs: number
 ): DailyOptimizationResult {
-  const sol = highs.solve(built.lpText, {
-    output_flag: false,
-    mip_rel_gap: 0.0005,
-  });
+  let sol: ReturnType<Highs['solve']>;
+  try {
+    sol = highs.solve(built.lpText, {
+      output_flag: false,
+      mip_rel_gap: 0.0005,
+      time_limit: SOLVER_TIME_LIMIT_SEC,
+    });
+  } catch (err) {
+    return createEmptyErrorResult(
+      err instanceof Error ? err.message : 'HiGHS WASM solve threw an error',
+      solveTimeMs
+    );
+  }
 
   if (sol.Status !== 'Optimal') {
-    return {
-      status: 'error',
-      errorMessage: `HiGHS returned status: ${sol.Status}`,
-      solveTimeMs,
-      totalCostLkr: 0,
-      items: [],
-      ironVitCBonusMg: 0,
-      totals: {
-        kcal: 0,
-        carbs_g: 0,
-        fat_g: 0,
-        saturated_fat_g: 0,
-        splittable_fat_g: 0,
-        fiber_g: 0,
-        sodium_mg: 0,
-        raw_protein_g: 0,
-        digestible_protein_g: 0,
-        raw_iron_mg: 0,
-        absorbed_iron_base_mg: 0,
-        absorbed_iron_total_mg: 0,
-        raw_zinc_mg: 0,
-        absorbed_zinc_mg: 0,
-        raw_calcium_mg: 0,
-        absorbed_calcium_mg: 0,
-        retinol_mcg: 0,
-        beta_carotene_mcg: 0,
-        raw_vit_a_rae_mcg: 0,
-        effective_vit_a_rae_mcg: 0,
-        raw_vit_c_mg: 0,
-        effective_vit_c_mg: 0,
-        raw_b12_mcg: 0,
-        effective_b12_mcg: 0,
-      },
-      deficits: [],
-      usedB12Supplement: false,
-    };
+    return createEmptyErrorResult(
+      `HiGHS returned status: ${sol.Status}`,
+      solveTimeMs
+    );
   }
 
   const cols = sol.Columns;
@@ -588,7 +665,7 @@ function evaluateSolution(
 
   // Detect any nutrient shortfalls / UL breaches (Goal Programming reporting)
   const deficits: NutrientDeficit[] = [];
-  const t = profile.daily_targets_effective;
+  const t = sanitizeTargets(profile.daily_targets_effective);
   const eps = 0.02;
 
   const checkMin = (
@@ -692,35 +769,81 @@ export async function optimizeDailyMeals(
   const highs = await getHighsSolver();
 
   const allowedFoods = foods.filter((f) => isFoodAllowedForSettings(f, settings));
-  const candidates: CandidateVar[] = allowedFoods.map((food, idx) => {
-    const price = prices[food.id];
+  const candidates: CandidateVar[] = [];
+
+  for (let idx = 0; idx < allowedFoods.length; idx++) {
+    const food = allowedFoods[idx];
+    const rawPrice = prices[food.id];
+    if (!rawPrice) continue;
+
+    const safePer100gPrice = sanitizeBounded(
+      rawPrice.lkr_per_100g_edible,
+      NaN,
+      MIN_SOLVER_PRICE_LKR,
+      MAX_SOLVER_PRICE_LKR
+    );
+    if (!Number.isFinite(safePer100gPrice)) continue;
+
+    const safeMaxDailyG = sanitizeBounded(
+      food.max_daily_g,
+      0,
+      0,
+      MAX_SOLVER_DAILY_GRAMS
+    );
+    if (safeMaxDailyG <= 0) continue;
+
+    const safeMinDailyG = sanitizeBounded(
+      food.min_daily_g,
+      0,
+      0,
+      safeMaxDailyG
+    );
+
+    const price: ResolvedPrice =
+      safePer100gPrice === rawPrice.lkr_per_100g_edible
+        ? rawPrice
+        : { ...rawPrice, lkr_per_100g_edible: safePer100gPrice };
     const per100g = computeEffectivePer100g(food, settings);
 
-    if (food.unit_step_g && food.unit_step_g > 0) {
+    if (
+      food.unit_step_g &&
+      Number.isFinite(food.unit_step_g) &&
+      food.unit_step_g > 0 &&
+      food.unit_step_g <= safeMaxDailyG
+    ) {
       const stepG = food.unit_step_g;
-      return {
+      const upperBound = Math.floor(safeMaxDailyG / stepG);
+      const lowerBound = Math.min(upperBound, Math.ceil(safeMinDailyG / stepG));
+      candidates.push({
         varName: `u_${idx}`,
         food,
         price,
         per100g,
         gramsPerVarUnit: stepG,
         isInteger: true,
-        lowerBound: Math.ceil(food.min_daily_g / stepG),
-        upperBound: Math.floor(food.max_daily_g / stepG),
-      };
+        lowerBound,
+        upperBound,
+      });
+    } else {
+      candidates.push({
+        varName: `f_${idx}`,
+        food,
+        price,
+        per100g,
+        gramsPerVarUnit: 100,
+        isInteger: false,
+        lowerBound: safeMinDailyG / 100,
+        upperBound: safeMaxDailyG / 100,
+      });
     }
+  }
 
-    return {
-      varName: `f_${idx}`,
-      food,
-      price,
-      per100g,
-      gramsPerVarUnit: 100,
-      isInteger: false,
-      lowerBound: food.min_daily_g / 100,
-      upperBound: food.max_daily_g / 100,
-    };
-  });
+  if (candidates.length === 0) {
+    return createEmptyErrorResult(
+      'No valid foods with finite positive prices available for optimization.',
+      performance.now() - start
+    );
+  }
 
   // Pass 1: Solve full LP/MILP
   const pass1Built = buildLpProblem(candidates, profile, settings);

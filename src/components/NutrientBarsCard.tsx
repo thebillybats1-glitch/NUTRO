@@ -157,12 +157,16 @@ export function NutrientBarsCard({
               )}
             </div>
             <div className="mt-1 font-display text-2xl sm:text-[28px] font-bold tabular-nums leading-tight text-[var(--fg)]">
-              Rs. {displayCost.toFixed(2)}
+              Rs.{' '}
+              {displayCost.toLocaleString('en-US', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
             </div>
             <div className="mt-1 font-mono text-[11px] text-[var(--muted)] tabular-nums">
               {horizonDays === 1
-                ? `Daily · Rs. ${monthlyLkr.toLocaleString()}/mo`
-                : `Weekly · 7d (Rs. ${result.totalCostLkr.toFixed(0)}/day)`}
+                ? `Daily · Rs. ${monthlyLkr.toLocaleString('en-US')}/mo`
+                : `Weekly · 7d (Rs. ${Math.round(result.totalCostLkr).toLocaleString('en-US')}/day)`}
             </div>
           </div>
 
@@ -218,9 +222,13 @@ export function NutrientBarsCard({
         )}
 
         {result.deficits.length > 0 && (
-          <div className="px-4 py-2.5 bg-[var(--bio-crimson-soft)] border-b border-[var(--bio-crimson-border)] space-y-1.5">
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-4 py-2.5 bg-[var(--bio-crimson-soft)] border-b border-[var(--bio-crimson-border)] space-y-1.5"
+          >
             <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--bio-crimson)]">
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               <span>Constraint Shortfall (Best-Effort Plan)</span>
             </div>
             <ul className="space-y-1">
@@ -229,7 +237,7 @@ export function NutrientBarsCard({
                   key={`${d.nutrientKey}-${d.direction}`}
                   className="text-xs text-[var(--fg)]"
                 >
-                  <span className="font-mono font-semibold text-[var(--bio-crimson)]">
+                  <span className="font-mono font-semibold tabular-nums text-[var(--bio-crimson)]">
                     {d.label}: {d.actual} {d.unit}{' '}
                     {d.direction === 'below_min' ? '<' : '>'} {d.target}{' '}
                     {d.unit}
@@ -244,7 +252,7 @@ export function NutrientBarsCard({
         {/* Raw → Absorbed Bioavailability Assay Section */}
         <div className="p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-sm font-bold text-[var(--fg)]">
+            <h2 className="font-display text-sm font-bold text-[var(--fg)] text-balance">
               Bioavailability Assay
             </h2>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--muted)]">
@@ -308,7 +316,15 @@ export function NutrientBarsCard({
                     </div>
                   </div>
 
-                  <div className="h-2.5 w-full rounded-full bg-[var(--surface-soft)] relative overflow-hidden border border-[var(--line)]">
+                  <div
+                    role="progressbar"
+                    aria-label={`${row.label} effective absorbed`}
+                    aria-valuenow={Number(row.effectiveValue.toFixed(row.decimals))}
+                    aria-valuemin={0}
+                    aria-valuemax={row.target}
+                    aria-valuetext={`${row.effectiveValue.toFixed(row.decimals)} of ${row.target} ${row.unit} (${Math.round(effRatio * 100)}%)`}
+                    className="h-2.5 w-full rounded-full bg-[var(--surface-soft)] relative overflow-hidden border border-[var(--line)]"
+                  >
                     {showRawGhost && (
                       <div
                         className="absolute inset-y-0 left-0 bg-[var(--line-strong)] transition-all duration-300"
@@ -360,10 +376,11 @@ export function NutrientBarsCard({
           type="button"
           onClick={() => setNotesOpen((prev) => !prev)}
           aria-expanded={notesOpen}
+          aria-controls="biochemistry-notes-panel"
           className="w-full px-4 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--surface-soft)] transition-colors"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <FlaskConical className="h-3.5 w-3.5 text-[var(--bio-green)] shrink-0" />
+            <FlaskConical aria-hidden="true" className="h-3.5 w-3.5 text-[var(--bio-green)] shrink-0" />
             <span className="font-display text-xs font-semibold text-[var(--fg)] whitespace-nowrap">
               Biochemistry Notes
             </span>
@@ -372,6 +389,7 @@ export function NutrientBarsCard({
             </span>
           </div>
           <ChevronDown
+            aria-hidden="true"
             className={`h-4 w-4 text-[var(--muted)] shrink-0 transition-transform duration-200 ${
               notesOpen ? 'rotate-180' : ''
             }`}
@@ -379,7 +397,10 @@ export function NutrientBarsCard({
         </button>
 
         {notesOpen && (
-          <div className="px-4 pb-3.5 pt-2.5 border-t border-[var(--line)] space-y-2 text-xs text-[var(--muted)] leading-relaxed">
+          <div
+            id="biochemistry-notes-panel"
+            className="px-4 pb-3.5 pt-2.5 border-t border-[var(--line)] space-y-2 text-xs text-[var(--muted)] leading-relaxed"
+          >
             <p>
               <strong className="font-semibold text-[var(--fg)]">
                 Protein (PDCAAS):

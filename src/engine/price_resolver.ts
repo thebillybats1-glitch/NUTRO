@@ -23,6 +23,17 @@ const INVALID_PACK_LABELS = new Set([
 ]);
 const MIN_SEED_PRICE_RATIO = 0.4;
 const MAX_SEED_PRICE_RATIO = 3.5;
+export const MIN_VALID_PRICE_LKR = 0.01;
+export const MAX_VALID_PRICE_LKR = 100_000;
+
+function isPositiveFinitePrice(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= MIN_VALID_PRICE_LKR &&
+    value <= MAX_VALID_PRICE_LKR
+  );
+}
 
 const corruptedRetailersCache = new WeakMap<PricesDataset, Set<RetailerId>>();
 
@@ -93,13 +104,19 @@ export function isRetailerQuoteSane(
   entry: FoodPriceEntry,
   corruptedRetailers: Set<RetailerId>
 ): quote is RetailerPriceQuote {
-  if (!quote || quote.lkr_per_100g_edible <= 0) return false;
+  if (
+    !quote ||
+    !isPositiveFinitePrice(quote.lkr_per_100g_edible) ||
+    !isPositiveFinitePrice(quote.raw_price_lkr)
+  ) {
+    return false;
+  }
   if (quote.status === 'seed_fallback') return true;
   if (corruptedRetailers.has(retailer)) return false;
   if (!isPackLabelValid(quote.pack_label)) return false;
 
   const seedPer100g = entry.seed.lkr_per_100g_edible;
-  if (seedPer100g > 0) {
+  if (isPositiveFinitePrice(seedPer100g)) {
     if (
       quote.lkr_per_100g_edible < seedPer100g * MIN_SEED_PRICE_RATIO ||
       quote.lkr_per_100g_edible > seedPer100g * MAX_SEED_PRICE_RATIO
@@ -114,17 +131,24 @@ export function purchasePriceToPer100gEdible(
   purchaseUnitPriceLkr: number,
   food: FoodItem
 ): number {
+  if (!isPositiveFinitePrice(purchaseUnitPriceLkr)) return 0;
   const edibleUnits = food.purchase_unit_edible_g / 100;
-  if (edibleUnits <= 0) return 0;
-  return Number((purchaseUnitPriceLkr / edibleUnits).toFixed(2));
+  if (!Number.isFinite(edibleUnits) || edibleUnits <= 0) return 0;
+  const computed = purchaseUnitPriceLkr / edibleUnits;
+  if (!Number.isFinite(computed) || computed <= 0) return 0;
+  return Number(Math.min(MAX_VALID_PRICE_LKR, computed).toFixed(2));
 }
 
 export function per100gEdibleToPurchasePrice(
   lkrPer100gEdible: number,
   food: FoodItem
 ): number {
+  if (!isPositiveFinitePrice(lkrPer100gEdible)) return 0;
   const edibleUnits = food.purchase_unit_edible_g / 100;
-  return Number((lkrPer100gEdible * edibleUnits).toFixed(2));
+  if (!Number.isFinite(edibleUnits) || edibleUnits <= 0) return 0;
+  const computed = lkrPer100gEdible * edibleUnits;
+  if (!Number.isFinite(computed) || computed <= 0) return 0;
+  return Number(Math.min(MAX_VALID_PRICE_LKR, computed).toFixed(2));
 }
 
 export function resolveFoodPrice(
@@ -135,7 +159,11 @@ export function resolveFoodPrice(
 ): ResolvedPrice {
   // 1. Direct user local Pola override
   const directOverride = overrides[food.id];
-  if (directOverride && directOverride.lkr_per_100g_edible > 0) {
+  if (
+    directOverride &&
+    isPositiveFinitePrice(directOverride.lkr_per_100g_edible) &&
+    isPositiveFinitePrice(directOverride.purchase_unit_price_lkr)
+  ) {
     return {
       food_id: food.id,
       lkr_per_100g_edible: directOverride.lkr_per_100g_edible,
@@ -151,21 +179,26 @@ export function resolveFoodPrice(
   // 2. Derived coconut milk (pol_kiri_fresh) inherits local Pola override from whole coconut (pol_grated_fresh)
   if (food.derived_from_food_id) {
     const parentOverride = overrides[food.derived_from_food_id];
-    if (parentOverride && parentOverride.purchase_unit_price_lkr > 0) {
+    if (
+      parentOverride &&
+      isPositiveFinitePrice(parentOverride.purchase_unit_price_lkr)
+    ) {
       const derivedPer100g = purchasePriceToPer100gEdible(
         parentOverride.purchase_unit_price_lkr,
         food
       );
-      return {
-        food_id: food.id,
-        lkr_per_100g_edible: derivedPer100g,
-        purchase_unit_price_lkr: parentOverride.purchase_unit_price_lkr,
-        source: 'pola_override',
-        status: 'user_override',
-        pack_label: food.purchase_unit_label,
-        last_verified_at: parentOverride.updated_at,
-        is_overridden: true,
-      };
+      if (isPositiveFinitePrice(derivedPer100g)) {
+        return {
+          food_id: food.id,
+          lkr_per_100g_edible: derivedPer100g,
+          purchase_unit_price_lkr: parentOverride.purchase_unit_price_lkr,
+          source: 'pola_override',
+          status: 'user_override',
+          pack_label: food.purchase_unit_label,
+          last_verified_at: parentOverride.updated_at,
+          is_overridden: true,
+        };
+      }
     }
   }
 

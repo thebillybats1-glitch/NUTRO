@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Github } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowUpRight, Github, RefreshCw } from 'lucide-react';
 import foodsJson from './data_bridge/foods';
 import profilesJson from './data_bridge/profiles';
 import pricesJson from './data_bridge/prices';
@@ -18,11 +18,18 @@ import { splitDailyBasketIntoMeals } from './engine/meal_splitter';
 import {
   clearAllPriceOverrides,
   deletePriceOverride,
+  isValidOverridePrice,
   loadPriceOverrides,
   savePriceOverride,
 } from './storage/overrides';
+import {
+  DEFAULT_SETTINGS,
+  loadSavedPresetState,
+  savePresetState,
+  type HorizonDays,
+} from './storage/settings';
 import { TopBar, type ThemeMode } from './components/TopBar';
-import { ControlBar, type HorizonDays } from './components/ControlBar';
+import { ControlBar } from './components/ControlBar';
 import { NutrientBarsCard } from './components/NutrientBarsCard';
 import { MealPlanGrid } from './components/MealPlanGrid';
 import { DailyBasketTable } from './components/DailyBasketTable';
@@ -30,22 +37,16 @@ import { PolaOverrideDrawer } from './components/PolaOverrideDrawer';
 
 const GITHUB_URL = 'https://github.com/thebillybats1-glitch/NUTRO';
 
-const DEFAULT_SETTINGS: OptimizerSettings = {
-  profileId: 'lk_male_avg',
-  dietMode: 'non_veg',
-  includeDairyInStrictVeg: false,
-  soakedPulses: false,
-  teaCoffeeWithMeals: false,
-  greensPrep: 'raw_sambola',
-  plateMode: 'realistic',
-  retailer: 'best_mix',
-};
-
 type LeftTab = 'meals' | 'ledger';
 
 export function App() {
-  const [settings, setSettings] = useState<OptimizerSettings>(DEFAULT_SETTINGS);
-  const [horizonDays, setHorizonDays] = useState<HorizonDays>(1);
+  const initialPreset = useMemo(() => loadSavedPresetState(), []);
+  const [settings, setSettings] = useState<OptimizerSettings>(
+    initialPreset.settings
+  );
+  const [horizonDays, setHorizonDays] = useState<HorizonDays>(
+    initialPreset.horizonDays
+  );
   const [leftTab, setLeftTab] = useState<LeftTab>('meals');
   const [solveNonce, setSolveNonce] = useState(0);
   const [overrides, setOverrides] = useState<Record<string, UserPriceOverride>>(
@@ -53,6 +54,7 @@ export function App() {
   );
   const [overridesLoaded, setOverridesLoaded] = useState(false);
   const [result, setResult] = useState<DailyOptimizationResult | null>(null);
+  const [solveError, setSolveError] = useState<string | null>(null);
   const [isSolving, setIsSolving] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [focusFoodId, setFocusFoodId] = useState<string | null>(null);
@@ -68,6 +70,14 @@ export function App() {
     return 'light';
   });
 
+  const mealsTabRef = useRef<HTMLButtonElement | null>(null);
+  const ledgerTabRef = useRef<HTMLButtonElement | null>(null);
+
+  const allowedFoodIds = useMemo(
+    () => new Set(foodsJson.foods.map((f) => f.id)),
+    []
+  );
+
   // Sync light/dark theme attribute + meta theme-color
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -82,25 +92,39 @@ export function App() {
     }
   }, [theme]);
 
+  // Persist sanitized preset selections safely
+  useEffect(() => {
+    savePresetState(settings, horizonDays);
+  }, [settings, horizonDays]);
+
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  // Hydrate persisted Local Pola Overrides from IndexedDB / LocalStorage
+  // Hydrate persisted Local Pola Overrides from IndexedDB / LocalStorage with schema validation
   useEffect(() => {
     let active = true;
-    loadPriceOverrides().then((loaded) => {
-      if (active) {
-        setOverrides(loaded);
-        setOverridesLoaded(true);
-      }
-    });
+    loadPriceOverrides(allowedFoodIds)
+      .then((loaded) => {
+        if (active) {
+          setOverrides(loaded);
+          setOverridesLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setOverrides({});
+          setOverridesLoaded(true);
+        }
+      });
     return () => {
       active = false;
     };
-  }, []);
+  }, [allowedFoodIds]);
 
-  const profile = profilesJson.profiles[settings.profileId];
+  const profile =
+    profilesJson.profiles[settings.profileId] ??
+    profilesJson.profiles[DEFAULT_SETTINGS.profileId];
 
   const resolvedPrices = useMemo(
     () =>
@@ -118,19 +142,31 @@ export function App() {
     if (!overridesLoaded) return;
     let cancelled = false;
     setIsSolving(true);
+    setSolveError(null);
 
     optimizeDailyMeals(foodsJson.foods, resolvedPrices, profile, settings)
       .then((res) => {
-        if (!cancelled) {
+        if (cancelled) return;
+        if (res.status === 'error') {
+          setSolveError(
+            res.errorMessage ||
+              'Solver could not produce a valid plan for the current inputs.'
+          );
+        } else {
           setResult(res);
-          setIsSolving(false);
+          setSolveError(null);
         }
+        setIsSolving(false);
       })
       .catch((err) => {
-        if (!cancelled) {
-          console.error('HiGHS optimization failed:', err);
-          setIsSolving(false);
-        }
+        if (cancelled) return;
+        console.error('HiGHS optimization failed:', err);
+        setSolveError(
+          err instanceof Error
+            ? err.message
+            : 'HiGHS WebAssembly solver failed to initialize.'
+        );
+        setIsSolving(false);
       });
 
     return () => {
@@ -147,13 +183,14 @@ export function App() {
     food: FoodItem,
     purchaseUnitPriceLkr: number
   ) => {
+    if (!isValidOverridePrice(purchaseUnitPriceLkr)) return;
+    const per100g = purchasePriceToPer100gEdible(purchaseUnitPriceLkr, food);
+    if (!Number.isFinite(per100g) || per100g <= 0) return;
+
     const entry: UserPriceOverride = {
       food_id: food.id,
-      purchase_unit_price_lkr: purchaseUnitPriceLkr,
-      lkr_per_100g_edible: purchasePriceToPer100gEdible(
-        purchaseUnitPriceLkr,
-        food
-      ),
+      purchase_unit_price_lkr: Number(purchaseUnitPriceLkr.toFixed(2)),
+      lkr_per_100g_edible: per100g,
       updated_at: new Date().toISOString(),
     };
     setOverrides((prev) => ({ ...prev, [food.id]: entry }));
@@ -183,20 +220,54 @@ export function App() {
     setSolveNonce((n) => n + 1);
   }, []);
 
+  const handleWorkbenchTabKeyDown = (
+    event: React.KeyboardEvent<HTMLButtonElement>
+  ) => {
+    if (
+      event.key === 'ArrowRight' ||
+      event.key === 'ArrowLeft' ||
+      event.key === 'Home' ||
+      event.key === 'End'
+    ) {
+      event.preventDefault();
+      let nextTab: LeftTab = leftTab;
+      if (event.key === 'Home') nextTab = 'meals';
+      else if (event.key === 'End') nextTab = 'ledger';
+      else nextTab = leftTab === 'meals' ? 'ledger' : 'meals';
+      setLeftTab(nextTab);
+      if (nextTab === 'meals') {
+        mealsTabRef.current?.focus();
+      } else {
+        ledgerTabRef.current?.focus();
+      }
+    }
+  };
+
   const overrideCount = Object.keys(overrides).length;
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)] transition-colors duration-150">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:bg-[var(--bio-green)] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-[var(--on-green)] focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
+
       <TopBar
         theme={theme}
         isSolving={isSolving}
         solveTimeMs={result ? result.solveTimeMs : null}
         overrideCount={overrideCount}
+        drawerOpen={drawerOpen}
         onToggleTheme={toggleTheme}
         onOpenPola={() => openDrawerForFood(null)}
       />
 
-      <main className="mx-auto max-w-[1080px] px-4 sm:px-6 pt-3 pb-10 space-y-4">
+      <main
+        id="main-content"
+        className="mx-auto max-w-[1080px] px-4 sm:px-6 pt-3 pb-10 space-y-4"
+      >
         <ControlBar
           settings={settings}
           horizonDays={horizonDays}
@@ -205,6 +276,38 @@ export function App() {
           onHorizonChange={setHorizonDays}
           onReOptimize={handleReOptimize}
         />
+
+        {solveError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-[var(--bio-crimson-border)] bg-[var(--bio-crimson-soft)] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5 text-xs text-[var(--fg)]">
+              <AlertTriangle
+                aria-hidden="true"
+                className="h-4 w-4 text-[var(--bio-crimson)] shrink-0 mt-0.5"
+              />
+              <div>
+                <p className="font-semibold text-[var(--bio-crimson)]">
+                  Optimization engine encountered an issue
+                </p>
+                <p className="text-[var(--muted)] mt-0.5">{solveError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleReOptimize}
+              disabled={isSolving}
+              className="self-start sm:self-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--bio-crimson-border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--bio-crimson)] hover:bg-[var(--bio-crimson)] hover:text-white transition cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <RefreshCw
+                aria-hidden="true"
+                className={`h-3.5 w-3.5 ${isSolving ? 'animate-spin' : ''}`}
+              />
+              <span>Retry Solver</span>
+            </button>
+          </div>
+        )}
 
         {result && result.status !== 'error' ? (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -220,10 +323,15 @@ export function App() {
                   className="seg-track inline-flex items-center gap-0.5"
                 >
                   <button
+                    ref={mealsTabRef}
+                    id="tab-meals"
                     type="button"
                     role="tab"
                     aria-selected={leftTab === 'meals'}
+                    aria-controls="panel-meals"
+                    tabIndex={leftTab === 'meals' ? 0 : -1}
                     onClick={() => setLeftTab('meals')}
+                    onKeyDown={handleWorkbenchTabKeyDown}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                       leftTab === 'meals'
                         ? 'seg-btn-active font-semibold'
@@ -233,10 +341,15 @@ export function App() {
                     Meals
                   </button>
                   <button
+                    ref={ledgerTabRef}
+                    id="tab-ledger"
                     type="button"
                     role="tab"
                     aria-selected={leftTab === 'ledger'}
+                    aria-controls="panel-ledger"
+                    tabIndex={leftTab === 'ledger' ? 0 : -1}
                     onClick={() => setLeftTab('ledger')}
+                    onKeyDown={handleWorkbenchTabKeyDown}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                       leftTab === 'ledger'
                         ? 'seg-btn-active font-semibold'
@@ -244,7 +357,7 @@ export function App() {
                     }`}
                   >
                     Grocery Ledger
-                    <span className="ml-1.5 font-mono text-[10px] text-[var(--subtle)]">
+                    <span className="ml-1.5 font-mono text-[10px] tabular-nums text-[var(--subtle)]">
                       {result.items.length}
                     </span>
                   </button>
@@ -258,17 +371,29 @@ export function App() {
               </div>
 
               {leftTab === 'meals' && splitPlan && (
-                <MealPlanGrid split={splitPlan} />
+                <div
+                  id="panel-meals"
+                  role="tabpanel"
+                  aria-labelledby="tab-meals"
+                >
+                  <MealPlanGrid split={splitPlan} />
+                </div>
               )}
 
               {leftTab === 'ledger' && (
-                <DailyBasketTable
-                  items={result.items}
-                  totalCostLkr={result.totalCostLkr}
-                  settings={settings}
-                  horizonDays={horizonDays}
-                  onEditPrice={(foodId) => openDrawerForFood(foodId)}
-                />
+                <div
+                  id="panel-ledger"
+                  role="tabpanel"
+                  aria-labelledby="tab-ledger"
+                >
+                  <DailyBasketTable
+                    items={result.items}
+                    totalCostLkr={result.totalCostLkr}
+                    settings={settings}
+                    horizonDays={horizonDays}
+                    onEditPrice={(foodId) => openDrawerForFood(foodId)}
+                  />
+                </div>
               )}
             </section>
 
@@ -287,19 +412,47 @@ export function App() {
               />
             </aside>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-7 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-3 animate-pulse">
-              <div className="h-4 w-40 rounded bg-[var(--surface-soft)]" />
-              <div className="h-20 rounded bg-[var(--surface-soft)]" />
-              <div className="h-20 rounded bg-[var(--surface-soft)]" />
+        ) : !solveError ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start"
+          >
+            <span className="sr-only">Initializing HiGHS WASM solver…</span>
+            <div className="lg:col-span-7 rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--line)] flex items-center justify-between">
+                <div className="h-6 w-44 rounded-md bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-4 w-36 rounded bg-[var(--surface-soft)] animate-pulse" />
+              </div>
+              <div className="p-4 space-y-4">
+                <div className="h-24 rounded-lg bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-28 rounded-lg bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-24 rounded-lg bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-20 rounded-lg bg-[var(--surface-soft)] animate-pulse" />
+              </div>
             </div>
-            <div className="lg:col-span-5 rounded-xl border border-[var(--line)] bg-[var(--surface)] p-6 space-y-3 animate-pulse">
-              <div className="h-12 rounded bg-[var(--surface-soft)]" />
-              <div className="h-32 rounded bg-[var(--surface-soft)]" />
+            <div className="lg:col-span-5 rounded-xl border border-[var(--line)] bg-[var(--surface)] overflow-hidden">
+              <div className="grid grid-cols-2 divide-x divide-[var(--line)] border-b border-[var(--line)]">
+                <div className="p-4 space-y-2">
+                  <div className="h-3 w-20 rounded bg-[var(--surface-soft)] animate-pulse" />
+                  <div className="h-8 w-28 rounded bg-[var(--surface-soft)] animate-pulse" />
+                </div>
+                <div className="p-4 space-y-2">
+                  <div className="h-3 w-20 rounded bg-[var(--surface-soft)] animate-pulse" />
+                  <div className="h-8 w-28 rounded bg-[var(--surface-soft)] animate-pulse" />
+                </div>
+              </div>
+              <div className="p-4 space-y-3">
+                <div className="h-4 w-36 rounded bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-7 rounded bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-7 rounded bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-7 rounded bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-7 rounded bg-[var(--surface-soft)] animate-pulse" />
+                <div className="h-7 rounded bg-[var(--surface-soft)] animate-pulse" />
+              </div>
             </div>
           </div>
-        )}
+        ) : null}
 
         <footer className="pt-2 border-t border-[var(--line)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-[11px] text-[var(--subtle)]">
           <span>
@@ -308,12 +461,12 @@ export function App() {
           <a
             href={GITHUB_URL}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 text-[var(--muted)] hover:text-[var(--bio-green)] transition whitespace-nowrap"
           >
-            <Github className="h-3.5 w-3.5" />
+            <Github aria-hidden="true" className="h-3.5 w-3.5" />
             <span>thebillybats1-glitch/NUTRO</span>
-            <ArrowUpRight className="h-3 w-3" />
+            <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
           </a>
         </footer>
       </main>

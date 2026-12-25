@@ -99,7 +99,7 @@ export function MealPlanGrid({ split }: MealPlanGridProps) {
       <div className="px-4 py-2 bg-[var(--surface-soft)] border-b border-[var(--line)] flex flex-wrap items-center gap-1.5">
         <SummaryPill
           tone={rulesSummary.vitCPlacedWithPrimaryIron ? 'amber' : 'crimson'}
-          icon={<Sparkles className="h-3 w-3 shrink-0" />}
+          icon={<Sparkles aria-hidden="true" className="h-3 w-3 shrink-0" />}
           text="+ Vit C · Fe Synergy"
           title={
             rulesSummary.vitCPlacedWithPrimaryIron
@@ -109,7 +109,7 @@ export function MealPlanGrid({ split }: MealPlanGridProps) {
         />
         <SummaryPill
           tone={rulesSummary.dairySeparated ? 'indigo' : 'crimson'}
-          icon={<Shield className="h-3 w-3 shrink-0" />}
+          icon={<Shield aria-hidden="true" className="h-3 w-3 shrink-0" />}
           text="Ca²⁺ Isolated"
           title={
             rulesSummary.dairySeparated
@@ -119,7 +119,7 @@ export function MealPlanGrid({ split }: MealPlanGridProps) {
         />
         <SummaryPill
           tone={rulesSummary.allCarotenoidMealsHaveFat ? 'amber' : 'crimson'}
-          icon={<Droplets className="h-3 w-3 shrink-0" />}
+          icon={<Droplets aria-hidden="true" className="h-3 w-3 shrink-0" />}
           text="≥ 5 g Micelle Fat"
           title={
             rulesSummary.allCarotenoidMealsHaveFat
@@ -169,9 +169,9 @@ function MealSlotRow({ meal }: { meal: SplitMeal }) {
   return (
     <section className="px-4 py-2.5">
       {/* Compact per-slot header row */}
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 mb-1.5">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
-          <span className="whitespace-nowrap shrink-0 font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[var(--surface-soft)] border border-[var(--line)] text-[var(--muted)]">
+          <span className="whitespace-nowrap shrink-0 font-mono text-[10px] font-semibold tabular-nums px-1.5 py-0.5 rounded bg-[var(--surface-soft)] border border-[var(--line)] text-[var(--muted)]">
             SLOT {SLOT_INDEX[meal.id]}
           </span>
           <h3 className="font-display text-sm font-bold text-[var(--fg)] whitespace-nowrap">
@@ -188,7 +188,7 @@ function MealSlotRow({ meal }: { meal: SplitMeal }) {
                 )}`}
               >
                 {meta.isWarning && (
-                  <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                  <AlertTriangle aria-hidden="true" className="h-2.5 w-2.5 shrink-0" />
                 )}
                 <span>{meta.label}</span>
               </span>
@@ -196,7 +196,7 @@ function MealSlotRow({ meal }: { meal: SplitMeal }) {
           })}
         </div>
 
-        <div className="flex items-center gap-2 font-mono tabular-nums shrink-0 whitespace-nowrap">
+        <div className="flex items-center gap-2 font-mono tabular-nums shrink-0 whitespace-nowrap ml-auto">
           <span className="text-xs font-semibold text-[var(--fg)]">
             Rs. {Math.round(meal.costLkr)}
           </span>
@@ -218,15 +218,16 @@ function MealSlotRow({ meal }: { meal: SplitMeal }) {
           {meal.portions.map((portion) => (
             <li
               key={`${meal.id}-${portion.food.id}`}
-              className="py-1 flex items-center justify-between gap-3"
+              className="py-1.5 flex items-center justify-between gap-3"
             >
-              <div className="min-w-0 flex items-baseline gap-1.5 truncate">
-                <span className="font-medium text-[13px] text-[var(--fg)] truncate">
+              <div className="min-w-0 flex flex-col sm:flex-row sm:items-baseline sm:gap-1.5">
+                <span className="font-medium text-[13px] text-[var(--fg)] leading-snug sm:shrink-0">
                   {portion.food.local_name}
                 </span>
                 {portion.food.name !== portion.food.local_name && (
-                  <span className="text-[11px] text-[var(--subtle)] truncate">
-                    · {portion.food.name}
+                  <span className="text-[11px] text-[var(--subtle)] leading-snug truncate">
+                    <span className="hidden sm:inline">· </span>
+                    {portion.food.name}
                   </span>
                 )}
               </div>

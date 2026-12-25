@@ -16,6 +16,8 @@ import {
   purchasePriceToPer100gEdible,
   resolveAllPrices,
 } from '../price_resolver';
+import { sanitizePriceOverridesMap } from '../../storage/overrides';
+import { DEFAULT_SETTINGS, sanitizePresetState } from '../../storage/settings';
 
 const foodsData = foodsJson as unknown as FoodsDataset;
 const profilesData = profilesJson as unknown as ProfilesDataset;
@@ -351,5 +353,93 @@ describe('HiGHS WASM LP/MILP Optimizer & Meal Splitter', () => {
         }
       }
     }
+  });
+});
+
+describe('Security & Input Hygiene Guards', () => {
+  it('sanitizes corrupted localStorage price overrides and rejects prototype pollution, NaN, Infinity, and out-of-range prices', () => {
+    const allowed = new Set(foodsData.foods.map((f) => f.id));
+    const maliciousPayload = JSON.parse(
+      '{"__proto__":{"food_id":"__proto__","purchase_unit_price_lkr":100,"lkr_per_100g_edible":10,"updated_at":"2026-01-01T00:00:00Z"},"dhal_red_lentil":{"food_id":"dhal_red_lentil","purchase_unit_price_lkr":420,"lkr_per_100g_edible":42,"updated_at":"2026-01-01T00:00:00Z"},"egg_chicken":{"food_id":"egg_chicken","purchase_unit_price_lkr":-50,"lkr_per_100g_edible":-100,"updated_at":"bad-date"},"oats_rolled":{"food_id":"oats_rolled","purchase_unit_price_lkr":999999999,"lkr_per_100g_edible":999999,"updated_at":"2026-01-01T00:00:00Z"},"unknown_food":{"food_id":"unknown_food","purchase_unit_price_lkr":100,"lkr_per_100g_edible":10,"updated_at":"2026-01-01T00:00:00Z"}}'
+    );
+    maliciousPayload.pol_grated_fresh = {
+      food_id: 'pol_grated_fresh',
+      purchase_unit_price_lkr: Number.POSITIVE_INFINITY,
+      lkr_per_100g_edible: Number.NaN,
+      updated_at: '2026-01-01T00:00:00Z',
+    };
+
+    const clean = sanitizePriceOverridesMap(maliciousPayload, allowed);
+    expect(Object.keys(clean)).toEqual(['dhal_red_lentil']);
+    expect(clean.dhal_red_lentil.purchase_unit_price_lkr).toBe(420);
+    expect(Object.prototype.hasOwnProperty.call(clean, '__proto__')).toBe(false);
+
+    // Non-object storage values fall back to empty map
+    expect(sanitizePriceOverridesMap(null, allowed)).toEqual({});
+    expect(sanitizePriceOverridesMap(['bad'], allowed)).toEqual({});
+    expect(sanitizePriceOverridesMap('corrupted', allowed)).toEqual({});
+  });
+
+  it('sanitizes corrupted preset settings safely back to defaults', () => {
+    const fallback = sanitizePresetState('not-an-object');
+    expect(fallback.settings).toEqual(DEFAULT_SETTINGS);
+    expect(fallback.horizonDays).toBe(1);
+
+    const partial = sanitizePresetState({
+      settings: {
+        profileId: 'invalid_profile',
+        dietMode: 'strict_veg',
+        soakedPulses: 'yes',
+        teaCoffeeWithMeals: true,
+        retailer: 'malicious_store',
+      },
+      horizonDays: 99,
+    });
+    expect(partial.settings.profileId).toBe(DEFAULT_SETTINGS.profileId);
+    expect(partial.settings.dietMode).toBe('strict_veg');
+    expect(partial.settings.soakedPulses).toBe(false);
+    expect(partial.settings.teaCoffeeWithMeals).toBe(true);
+    expect(partial.settings.retailer).toBe('best_mix');
+    expect(partial.horizonDays).toBe(1);
+  });
+
+  it('guards HiGHS WASM solver against NaN, Infinity, negative prices, and extreme targets without crashing', async () => {
+    const prices = resolveAllPrices(foodsData.foods, pricesData, 'best_mix', {});
+    const poisonedPrices = {
+      ...prices,
+      dhal_red_lentil: {
+        ...prices.dhal_red_lentil,
+        lkr_per_100g_edible: Number.NaN,
+        purchase_unit_price_lkr: Number.NaN,
+      },
+      oats_rolled: {
+        ...prices.oats_rolled,
+        lkr_per_100g_edible: Number.POSITIVE_INFINITY,
+        purchase_unit_price_lkr: Number.POSITIVE_INFINITY,
+      },
+      egg_chicken: {
+        ...prices.egg_chicken,
+        lkr_per_100g_edible: -100,
+        purchase_unit_price_lkr: -50,
+      },
+    };
+
+    const extremeProfile = structuredClone(profilesData.profiles.lk_male_avg);
+    extremeProfile.daily_targets_effective.kcal_min = Number.NaN;
+    extremeProfile.daily_targets_effective.kcal_max = -500;
+    extremeProfile.daily_targets_effective.absorbed_iron_mg = 999_999;
+
+    const res = await optimizeDailyMeals(
+      foodsData.foods,
+      poisonedPrices,
+      extremeProfile,
+      baseSettings
+    );
+
+    expect(res.status).not.toBe('error');
+    expect(Number.isFinite(res.totalCostLkr)).toBe(true);
+    expect(res.totalCostLkr).toBeGreaterThan(0);
+    expect(purchasePriceToPer100gEdible(Number.NaN, foodsData.foods[0])).toBe(0);
+    expect(purchasePriceToPer100gEdible(-25, foodsData.foods[0])).toBe(0);
   });
 });

@@ -5,6 +5,101 @@ const DB_VERSION = 1;
 const STORE_NAME = 'price_overrides';
 const LS_FALLBACK_KEY = 'nutro_lk_price_overrides_v2';
 
+export const MIN_OVERRIDE_PRICE_LKR = 1;
+export const MAX_OVERRIDE_PRICE_LKR = 100_000;
+export const MIN_OVERRIDE_PER_100G_LKR = 0.01;
+export const MAX_OVERRIDE_PER_100G_LKR = 100_000;
+
+const SAFE_FOOD_ID_RE = /^[a-z0-9_]{1,64}$/;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isValidOverridePrice(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= MIN_OVERRIDE_PRICE_LKR &&
+    value <= MAX_OVERRIDE_PRICE_LKR
+  );
+}
+
+export function sanitizePriceOverride(
+  raw: unknown,
+  allowedFoodIds?: ReadonlySet<string>
+): UserPriceOverride | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+
+  const rec = raw as Record<string, unknown>;
+  const foodId = rec.food_id;
+  if (
+    typeof foodId !== 'string' ||
+    !SAFE_FOOD_ID_RE.test(foodId) ||
+    FORBIDDEN_KEYS.has(foodId)
+  ) {
+    return null;
+  }
+  if (allowedFoodIds && !allowedFoodIds.has(foodId)) {
+    return null;
+  }
+
+  const purchasePrice = Number(rec.purchase_unit_price_lkr);
+  const per100g = Number(rec.lkr_per_100g_edible);
+
+  if (
+    !Number.isFinite(purchasePrice) ||
+    purchasePrice < MIN_OVERRIDE_PRICE_LKR ||
+    purchasePrice > MAX_OVERRIDE_PRICE_LKR
+  ) {
+    return null;
+  }
+
+  if (
+    !Number.isFinite(per100g) ||
+    per100g < MIN_OVERRIDE_PER_100G_LKR ||
+    per100g > MAX_OVERRIDE_PER_100G_LKR
+  ) {
+    return null;
+  }
+
+  let updatedAt: string;
+  if (
+    typeof rec.updated_at === 'string' &&
+    !Number.isNaN(Date.parse(rec.updated_at))
+  ) {
+    updatedAt = rec.updated_at;
+  } else {
+    updatedAt = new Date().toISOString();
+  }
+
+  return {
+    food_id: foodId,
+    purchase_unit_price_lkr: Number(purchasePrice.toFixed(2)),
+    lkr_per_100g_edible: Number(per100g.toFixed(2)),
+    updated_at: updatedAt,
+  };
+}
+
+export function sanitizePriceOverridesMap(
+  raw: unknown,
+  allowedFoodIds?: ReadonlySet<string>
+): Record<string, UserPriceOverride> {
+  const sanitized: Record<string, UserPriceOverride> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return sanitized;
+  }
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(key) || !SAFE_FOOD_ID_RE.test(key)) continue;
+    const clean = sanitizePriceOverride(value, allowedFoodIds);
+    if (clean && clean.food_id === key) {
+      sanitized[clean.food_id] = clean;
+    }
+  }
+
+  return sanitized;
+}
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -23,11 +118,15 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-function readLocalStorage(): Record<string, UserPriceOverride> {
+function readLocalStorage(
+  allowedFoodIds?: ReadonlySet<string>
+): Record<string, UserPriceOverride> {
   try {
+    if (typeof localStorage === 'undefined') return {};
     const raw = localStorage.getItem(LS_FALLBACK_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as Record<string, UserPriceOverride>;
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizePriceOverridesMap(parsed, allowedFoodIds);
   } catch {
     return {};
   }
@@ -35,15 +134,16 @@ function readLocalStorage(): Record<string, UserPriceOverride> {
 
 function writeLocalStorage(map: Record<string, UserPriceOverride>) {
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(map));
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage quota or private-mode errors
   }
 }
 
-export async function loadPriceOverrides(): Promise<
-  Record<string, UserPriceOverride>
-> {
+export async function loadPriceOverrides(
+  allowedFoodIds?: ReadonlySet<string>
+): Promise<Record<string, UserPriceOverride>> {
   try {
     const db = await openDb();
     return await new Promise((resolve, reject) => {
@@ -51,14 +151,17 @@ export async function loadPriceOverrides(): Promise<
       const store = tx.objectStore(STORE_NAME);
       const req = store.getAll();
       req.onsuccess = () => {
-        const list = (req.result || []) as UserPriceOverride[];
+        const list = Array.isArray(req.result) ? req.result : [];
         const map: Record<string, UserPriceOverride> = {};
         for (const item of list) {
-          map[item.food_id] = item;
+          const clean = sanitizePriceOverride(item, allowedFoodIds);
+          if (clean) {
+            map[clean.food_id] = clean;
+          }
         }
         // Merge any LocalStorage mirror if IndexedDB was empty
-        if (list.length === 0) {
-          resolve(readLocalStorage());
+        if (Object.keys(map).length === 0) {
+          resolve(readLocalStorage(allowedFoodIds));
           return;
         }
         resolve(map);
@@ -66,22 +169,25 @@ export async function loadPriceOverrides(): Promise<
       req.onerror = () => reject(req.error);
     });
   } catch {
-    return readLocalStorage();
+    return readLocalStorage(allowedFoodIds);
   }
 }
 
 export async function savePriceOverride(
   override: UserPriceOverride
 ): Promise<void> {
+  const clean = sanitizePriceOverride(override);
+  if (!clean) return;
+
   const current = readLocalStorage();
-  current[override.food_id] = override;
+  current[clean.food_id] = clean;
   writeLocalStorage(current);
 
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(override);
+      tx.objectStore(STORE_NAME).put(clean);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -91,6 +197,8 @@ export async function savePriceOverride(
 }
 
 export async function deletePriceOverride(foodId: string): Promise<void> {
+  if (!SAFE_FOOD_ID_RE.test(foodId) || FORBIDDEN_KEYS.has(foodId)) return;
+
   const current = readLocalStorage();
   delete current[foodId];
   writeLocalStorage(current);
