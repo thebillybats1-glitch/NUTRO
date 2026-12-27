@@ -4,14 +4,13 @@ import { Analytics } from '@vercel/analytics/react';
 import './index.css';
 import { App } from './App';
 
-const isLocalHost =
+const isVercelHost =
   typeof window !== 'undefined' &&
-  (window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1');
+  window.location.hostname.endsWith('.vercel.app');
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
-    {!isLocalHost && <Analytics />}
+    {isVercelHost && <Analytics />}
   </StrictMode>
 );

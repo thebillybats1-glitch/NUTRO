@@ -1,6 +1,6 @@
 # NUTRO LK — Sri Lankan Bioavailability-Aware Budget Meal Optimizer
 
-**Live Production Site:** [https://nutro-lk.vercel.app](https://nutro-lk.vercel.app)
+**Live Site (GitHub Pages):** [https://thebillybats1-glitch.github.io/NUTRO/](https://thebillybats1-glitch.github.io/NUTRO/)
 
 An offline-first web application that auto-generates the cheapest daily Sri Lankan meal plan (in **LKR**) meeting daily macro- and micronutrient targets for average healthy Sri Lankan men and women (Sri Lanka MoH / South Asian BMI 18.5–22.9, midpoint 21.0), explicitly accounting for **bioavailability, cooking losses, anti-nutrients, and meal-level absorption chemistry**.
 
@@ -45,14 +45,12 @@ python agent/price_agent.py --seed-only   # Rebuild prices_latest.json from CBSL
 python agent/price_agent.py --dry-run     # Run live scrape with cache/seed fallback without writing
 ```
 
-## Vercel Hosting & GitHub Auto-Deploy
-- **Live URL:** [https://nutro-lk.vercel.app](https://nutro-lk.vercel.app) (Vercel Web Analytics enabled, `application/wasm` MIME + immutable caching via `vercel.json`).
-- **One-Click Redeploy (Windows):** Double-click `deploy-vercel.bat` or run `npx.cmd vercel deploy --prod --yes`.
-- **Connect GitHub for Automatic Price-Cron Redeploys:**
-  1. Create a new repository on GitHub (e.g. `https://github.com/thebillybats1-glitch/nutro-lk`).
-  2. Push the local repo:
-     ```powershell
-     git remote add origin https://github.com/thebillybats1-glitch/nutro-lk.git
-     git push -u origin main
-     ```
-  3. In Vercel Project Settings (`coldstart3/nutro-lk` → **Git**), connect `thebillybats1-glitch/nutro-lk`. Twice-weekly commits from `.github/workflows/update_prices.yml` will then automatically trigger verified production builds.
+## GitHub Pages Hosting & Auto-Deploy
+- **Live URL:** [https://thebillybats1-glitch.github.io/NUTRO/](https://thebillybats1-glitch.github.io/NUTRO/)
+- **Workflow:** `.github/workflows/deploy_pages.yml` automatically tests, builds with the Pages base path (`VITE_BASE_PATH`), verifies `dist/highs/highs.wasm`, and publishes to GitHub Pages on every push to `main` and after successful runs of `.github/workflows/update_prices.yml`.
+- **One-Time Repository Setup:** In GitHub → **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**.
+- **Local Subpath Check:**
+  ```bash
+  VITE_BASE_PATH=/NUTRO/ npm run build
+  npm run preview
+  ```
