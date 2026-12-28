@@ -1,26 +1,26 @@
 {
   "schema_version": "2.0",
-  "generated_at": "2026-12-20T08:00:00+05:30",
+  "generated_at": "2026-12-28T09:10:20+00:00",
   "location": "Colombo, Sri Lanka",
   "currency": "LKR",
   "retailer_run_status": {
     "cargills": {
-      "status": "seed_only",
-      "last_attempt_at": "2026-12-20T08:00:00+05:30",
+      "status": "blocked_fallback",
+      "last_attempt_at": "2026-12-28T09:10:20+00:00",
       "live_items": 0,
-      "note": "Curated CBSL/HARTI Colombo retail baseline active until scheduled GitHub Actions scrape runs."
+      "note": "cargills returned HTTP 403; aborting scrape gracefully."
     },
     "keells": {
-      "status": "seed_only",
-      "last_attempt_at": "2026-12-20T08:00:00+05:30",
+      "status": "blocked_fallback",
+      "last_attempt_at": "2026-12-28T09:10:20+00:00",
       "live_items": 0,
-      "note": "Curated CBSL/HARTI Colombo retail baseline active until scheduled GitHub Actions scrape runs."
+      "note": "Rejected corrupted flat-price feed: 76/77 items returned Rs. 202.00 across 29 unrelated pack sizes."
     },
     "arpico": {
-      "status": "seed_only",
-      "last_attempt_at": "2026-12-20T08:00:00+05:30",
+      "status": "partial",
+      "last_attempt_at": "2026-12-28T09:10:20+00:00",
       "live_items": 0,
-      "note": "Curated CBSL/HARTI Colombo retail baseline active until scheduled GitHub Actions scrape runs."
+      "note": "Fetched 0/81 Colombo shelf quotes."
     }
   },
   "items": {
